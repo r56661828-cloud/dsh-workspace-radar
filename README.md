@@ -59,3 +59,7 @@ node --test test/*.test.mjs   # host 与 client 核心逻辑的单测
 ## 许可证
 
 [MIT](./LICENSE)
+
+## 发版
+
+上架 dsh-market 的剩余步骤（GitHub 镜像、topic、awesome-dsh-plugin PR、npm 可选）见 [PUBLISHING.md](./PUBLISHING.md)。
