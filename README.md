@@ -1,0 +1,61 @@
+# dsh-session-radar
+
+> 把「会话」变成一块能扫一眼的面板：正在跑什么、哪些失败了还没看、哪些在等我确认。
+
+DSH Web 的左侧栏会列出会话，但看不出状态。会话雷达在侧栏加一行入口，点开是一块主区面板：顶部三张状态卡是筛选快捷键，下面是按工作区分组的会话列表。未读标记存在 Host 上，换一个浏览器打开，看到的是同一份状态。
+
+![会话雷达面板](docs/screenshots/panel.png)
+
+## 功能
+
+- **三种状态，一眼分辨**：`进行中`（含正在跑的子代理）、`未读`（已完成或失败但还没看）、`待确认`（`approval`、`plan-review`、`question` 三种真正会等你的交互）。
+- **顶部卡片即筛选**：点一次只看该状态，再点一次或点「清除」恢复全量。
+- **按工作区分组**：每组显示会话数与进行中数量；没有归属工作区的会话进「未分组」。
+- **未读标记由 Host 保存**：落在 `<dshHome>/dsh-session-radar/state.json`，不再是 localStorage，所以两个浏览器不会各记各的。
+- **失败/中断会被记下来**：Host 监听 `session/event` 的回合结束原因（`completed`、`aborted`、`blocked`、`error`、`max-tokens`、`interrupted`、`forked`），不是靠前端猜。
+- **启动回填**：首次启动会读最近 7 天、最多 80 个会话的日志尾部，让面板立刻有内容；并发 3，找不到 session 服务就安静跳过。
+- **只读视图**：浏览器侧不写 localStorage，所有状态写入都走 Host 路由。
+
+## 安装
+
+从 Gitee 安装（需要 DSH ≥ 0.2.2-rc.1）：
+
+```sh
+dsh plugin --profile web add git+https://gitee.com/you-renjun/dsh-session-radar.git
+```
+
+装完重启 `dsh web`。侧栏会出现「会话雷达」入口。
+
+> 本包不含构建脚本，前端产物 `client.js` 已预构建并入库，不需要 `allowBuilds` 授权。
+
+## 数据与路由
+
+| 项 | 说明 |
+|---|---|
+| 状态文件 | `<dshHome>/dsh-session-radar/state.json`（原子写：临时文件 + rename，250ms 防抖，失败重试一次且不抛进插件 apply） |
+| `GET /api/dsh-session-radar/state` | 读整份账本 |
+| `POST /api/dsh-session-radar/read` | 标记已读 |
+| `POST /api/dsh-session-radar/order` | 保存分组顺序 |
+| 刷新节奏 | 页面可见时每 15 秒重读；写已读有 120ms 合并窗口 |
+
+正文上限 64 KiB，超限直接拒绝；写失败只会让这一轮标记丢失，不会让 Host 崩。
+
+## 兼容性
+
+- `engines.dsh >= 0.2.2-rc.1`。
+- 只在 DSH Web 下有效；headless profile 里没有 `dsh.client` 入口。
+- `dsh.client.inject` 依赖 7 个官方客户端包（`dsh-client-ui-sidebar`、`dsh-api-session-controller` 等），版本随宿主走，不单独安装。
+
+## 开发
+
+```sh
+node --test test/*.test.mjs   # host 与 client 核心逻辑的单测
+```
+
+- `index.js` — Host 半边：账本、事件订阅、回填。
+- `client.js` — 浏览器半边：侧栏行 + 主区面板 + 三张状态卡。
+- `host/` — `state.js`（账本）、`routes.js`（三个路由）、`outcome.js`（回合结果归一化）、`http.js`（有上限的 JSON 读写）。
+
+## 许可证
+
+[MIT](./LICENSE)
