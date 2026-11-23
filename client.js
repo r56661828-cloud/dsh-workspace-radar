@@ -1381,29 +1381,14 @@ window.__ModuleLoader__.load({
   opacity: 0.9;
   pointer-events: none;
 }
+[data-dsh-session-radar] .sr-filter-art-canvas {
+  display: block;
+  opacity: 1;
+}
 @container (max-width: 240px) {
   [data-dsh-session-radar] .sr-filter-art {
     display: none;
   }
-}
-[data-dsh-session-radar] .sr-art-lunge {
-  animation: dsh-sr-lunge 2s ease-in-out infinite;
-}
-[data-dsh-session-radar] .sr-art-punch {
-  transform-box: view-box;
-  transform-origin: 35.5px 16.5px;
-  animation: dsh-sr-punch 2s ease-in-out infinite;
-}
-[data-dsh-session-radar] .sr-art-dodge {
-  animation: dsh-sr-dodge 2s ease-in-out infinite;
-}
-[data-dsh-session-radar] .sr-art-impact {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: dsh-sr-impact 2s ease-in-out infinite;
-}
-[data-dsh-session-radar] .sr-art-speed {
-  animation: dsh-sr-speed 2s ease-in-out infinite;
 }
 [data-dsh-session-radar] .sr-art-bounce {
   transform-box: fill-box;
@@ -1439,34 +1424,6 @@ window.__ModuleLoader__.load({
   transform-box: fill-box;
   transform-origin: center;
   animation: dsh-sr-burst 1.8s ease-in-out infinite;
-}
-@keyframes dsh-sr-lunge {
-  0%, 10%, 66%, 100% { transform: translateX(0); }
-  16% { transform: translateX(-1.5px); }
-  26%, 34% { transform: translateX(4px); }
-  48% { transform: translateX(2px); }
-}
-@keyframes dsh-sr-punch {
-  0%, 10% { transform: rotate(0deg); }
-  16% { transform: rotate(-22deg); }
-  26%, 32% { transform: rotate(4deg); }
-  46%, 100% { transform: rotate(0deg); }
-}
-@keyframes dsh-sr-dodge {
-  0%, 20% { transform: translate(0, 0); }
-  28% { transform: translate(4px, -5px); }
-  36% { transform: translate(11px, -2px); }
-  44%, 66% { transform: translate(11px, 0); }
-  82%, 100% { transform: translate(0, 0); }
-}
-@keyframes dsh-sr-impact {
-  0%, 22%, 44%, 100% { opacity: 0; transform: scale(0.85); }
-  28%, 36% { opacity: 1; transform: scale(1.15); }
-}
-@keyframes dsh-sr-speed {
-  0%, 12%, 100% { opacity: 0.2; }
-  22%, 34% { opacity: 0.75; }
-  52% { opacity: 0.2; }
 }
 @keyframes dsh-sr-bounce {
   0%, 12%, 100% { transform: translateY(0) rotate(0deg); }
@@ -2432,17 +2389,27 @@ window.__ModuleLoader__.load({
     const ART_SUCCESS = 'var(--dsw-alias-state-success-primary)'
     const ART_ERROR = 'var(--dsw-alias-state-error-primary)'
     const ART_WARN = 'var(--dsw-alias-state-warn-primary)'
-    const ART_MUTED = 'var(--dsw-alias-label-secondary)'
 
-    /** Ground line shared by every card vignette. */
-    function artGround() {
-      return h('path', { key: 'ground', d: 'M8 38H100', strokeWidth: 1.4, opacity: 0.22 })
+    /** Ground line shared by every card vignette, tinted like the stage. */
+    function artGround(tone) {
+      return h('path', {
+        key: 'ground',
+        d: 'M8 38H100',
+        stroke: tone,
+        strokeWidth: 1.6,
+        opacity: 0.34,
+        style: { filter: 'drop-shadow(0 0 1.5px ' + tone + ')' },
+      })
     }
 
     /** Victory pose: arms up in a V, fists and a pair of sparkles. */
     function victoryFigure() {
-      return h('g', { className: 'sr-art-bounce', stroke: ART_SUCCESS },
-        h('circle', { cx: 50, cy: 9, r: 3.4 }),
+      return h('g', {
+        className: 'sr-art-bounce',
+        stroke: ART_SUCCESS,
+        style: { filter: 'drop-shadow(0 0 1.8px ' + ART_SUCCESS + ')' },
+      },
+        h('circle', { cx: 50, cy: 9, r: 3.4, fill: ART_SUCCESS, stroke: 'none' }),
         h('path', { d: 'M50 12.4V25' }),
         h('path', { d: 'M50 25 43 38' }),
         h('path', { d: 'M50 25 57 38' }),
@@ -2475,8 +2442,12 @@ window.__ModuleLoader__.load({
 
     /** Defeat pose: down on one knee, one hand braced on the ground. */
     function defeatFigure() {
-      return h('g', { className: 'sr-art-sway', stroke: ART_ERROR },
-        h('circle', { cx: 50, cy: 17.5, r: 3.2 }),
+      return h('g', {
+        className: 'sr-art-sway',
+        stroke: ART_ERROR,
+        style: { filter: 'drop-shadow(0 0 1.8px ' + ART_ERROR + ')' },
+      },
+        h('circle', { cx: 50, cy: 17.5, r: 3.2, fill: ART_ERROR, stroke: 'none' }),
         h('path', { d: 'M50 20.7 55 30' }),
         h('path', { d: 'M55 30 49 37' }),
         h('path', { d: 'M55 30 64 36' }),
@@ -2493,47 +2464,374 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * One animated stick-figure vignette for a quick-entry card. Purely
-     * decorative: fixed 108x44 stage, ground line at y=38, CSS keyframes only
-     * (the reduced-motion block disables them), no text and no interaction.
+     * The running card's fighting vignette. A 1000x560 virtual stage is cropped
+     * to the duel itself (380x152) and scaled into the 140x56 art slot, so the
+     * figures stay legible. Colours come from the card's theme tokens; reduced
+     * motion draws one impact frame instead of starting the loop.
+     * @param canvas - mounted canvas element.
+     * @param fixedTime - optional single frame time (previews/tests).
+     * @returns cleanup for the animation loop.
+     */
+    function startFightScene(canvas, fixedTime) {
+      const GROUND = 470
+      const A_X = 450
+      const B_X = 550
+      const CROP = { x: 310, y: 340, w: 380, h: 152 }
+      const CSS_W = 140
+      const CSS_H = 56
+      const RAD = Math.PI / 180
+      const S = {
+        hipH: 56,
+        torso: 46,
+        neck: 12,
+        headR: 11,
+        upperArm: 26,
+        foreArm: 24,
+        thigh: 28,
+        shin: 28,
+      }
+      const GUARD = {
+        x: 0, y: 0, lean: 10, head: -4,
+        armF: [20, 150], armB: [5, 172],
+        legF: [14, 2], legB: [-16, -2],
+      }
+      const P = over => Object.assign({}, GUARD, over)
+
+      // One full exchange: jab, slip, counter, roundhouse.
+      const A_KEYS = [
+        { t: 0.00, p: P({}) },
+        { t: 0.52, p: P({}) },
+        { t: 0.72, p: P({ x: -8, lean: 2, head: -8,
+          armF: [30, 128], armB: [0, 168],
+          legF: [10, 4], legB: [-20, -6] }) },
+        { t: 0.90, p: P({ x: 28, lean: 24, head: 6,
+          armF: [88, 90], armB: [16, 152],
+          legF: [28, 8], legB: [-24, -12] }) },
+        { t: 1.06, p: P({ x: 26, lean: 23, head: 5,
+          armF: [86, 94], armB: [16, 152],
+          legF: [28, 8], legB: [-24, -12] }) },
+        { t: 1.35, p: P({}) },
+        { t: 1.58, p: P({ x: -6, lean: -8, head: 18,
+          armF: [34, 126], armB: [16, 150],
+          legF: [8, 0], legB: [-24, -8] }) },
+        { t: 1.85, p: P({ x: -3, lean: -2, head: 8,
+          armF: [26, 140], armB: [10, 160],
+          legF: [10, 2], legB: [-22, -6] }) },
+        { t: 2.15, p: P({}) },
+        { t: 2.42, p: P({ x: 6, lean: 0, head: -6,
+          armF: [40, 128], armB: [2, 170],
+          legF: [40, 14], legB: [-18, -4] }) },
+        { t: 2.72, p: P({ x: 40, lean: -16, head: -12,
+          armF: [30, 140], armB: [-14, 172],
+          legF: [86, 88], legB: [-18, -6] }) },
+        { t: 2.88, p: P({ x: 40, lean: -18, head: -12,
+          armF: [28, 142], armB: [-16, 174],
+          legF: [88, 90], legB: [-18, -6] }) },
+        { t: 3.20, p: P({ x: 6, lean: 4, head: -6,
+          armF: [26, 146], armB: [-4, 168],
+          legF: [34, 12], legB: [-18, -4] }) },
+        { t: 3.55, p: P({}) },
+        { t: 3.95, p: P({}) },
+      ]
+
+      const B_KEYS = [
+        { t: 0.00, p: P({}) },
+        { t: 0.72, p: P({}) },
+        { t: 0.86, p: P({ x: -4, y: 30, lean: -14, head: -16,
+          armF: [20, 150], armB: [0, 172],
+          legF: [66, -58], legB: [58, -66] }) },
+        { t: 1.06, p: P({ x: -4, y: 32, lean: -14, head: -16,
+          armF: [20, 150], armB: [0, 172],
+          legF: [66, -58], legB: [58, -66] }) },
+        { t: 1.28, p: P({ x: 0, lean: 4, head: -8,
+          armF: [30, 130], armB: [0, 168],
+          legF: [12, 4], legB: [-18, -6] }) },
+        { t: 1.45, p: P({ x: 18, lean: 24, head: 6,
+          armF: [88, 90], armB: [16, 152],
+          legF: [26, 8], legB: [-22, -10] }) },
+        { t: 1.62, p: P({ x: 18, lean: 24, head: 6,
+          armF: [88, 90], armB: [16, 152],
+          legF: [26, 8], legB: [-22, -10] }) },
+        { t: 1.92, p: P({}) },
+        { t: 2.55, p: P({}) },
+        { t: 2.76, p: P({ x: -6, lean: -10, head: -10,
+          armF: [24, 144], armB: [6, 162],
+          legF: [12, 2], legB: [-24, -8] }) },
+        { t: 2.92, p: P({ x: -30, lean: -26, head: -20,
+          armF: [10, 150], armB: [-14, 170],
+          legF: [6, -4], legB: [-34, -14] }) },
+        { t: 3.18, p: P({ x: -20, lean: -14, head: -10,
+          armF: [16, 148], armB: [-4, 166],
+          legF: [10, 2], legB: [-28, -10] }) },
+        { t: 3.55, p: P({}) },
+        { t: 3.95, p: P({}) },
+      ]
+
+      const PERIOD = 3.95
+      const HITS = [
+        { t: 1.50, x: 462, y: 372, size: 30 },
+        { t: 2.80, x: 548, y: 414, size: 34 },
+      ]
+
+      const down = a => [Math.sin(a * RAD), Math.cos(a * RAD)]
+      const up = a => [Math.sin(a * RAD), -Math.cos(a * RAD)]
+      const lerp = (a, b, u) => a + (b - a) * u
+      const blend = (a, b, u) => ({
+        x: lerp(a.x, b.x, u),
+        y: lerp(a.y, b.y, u),
+        lean: lerp(a.lean, b.lean, u),
+        head: lerp(a.head, b.head, u),
+        armF: [lerp(a.armF[0], b.armF[0], u), lerp(a.armF[1], b.armF[1], u)],
+        armB: [lerp(a.armB[0], b.armB[0], u), lerp(a.armB[1], b.armB[1], u)],
+        legF: [lerp(a.legF[0], b.legF[0], u), lerp(a.legF[1], b.legF[1], u)],
+        legB: [lerp(a.legB[0], b.legB[0], u), lerp(a.legB[1], b.legB[1], u)],
+      })
+      const sample = (keys, t) => {
+        const last = keys.length - 2
+        let index = 0
+        while (index < last && keys[index + 1].t <= t) index += 1
+        const k0 = keys[index]
+        const k1 = keys[index + 1]
+        let u = (t - k0.t) / (k1.t - k0.t)
+        u = u < 0 ? 0 : u > 1 ? 1 : u
+        u = u * u * (3 - 2 * u)
+        return blend(k0.p, k1.p, u)
+      }
+      const cyclicAge = (t, t0, period) => {
+        let delta = (t - t0) % period
+        if (delta < 0) delta += period
+        return delta
+      }
+
+      let style = null
+      try {
+        style = getComputedStyle(canvas)
+      } catch (error) {
+        style = null
+      }
+      const token = (name, fallback) => {
+        const value = style === null ? '' : style.getPropertyValue(name).trim()
+        return value === '' ? fallback : value
+      }
+      const main = token('--dsw-alias-state-success-primary', '#22c55e')
+      const muted = token('--dsw-alias-label-secondary', '#9aa7b8')
+      const spark = token('--dsw-alias-label-primary', '#eef3fa')
+      const withAlpha = (color, alpha) => {
+        const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color)
+        if (match === null) return color
+        const raw = match[1].length === 3
+          ? match[1].split('').map(ch => ch + ch).join('')
+          : match[1]
+        const value = parseInt(raw, 16)
+        return 'rgba(' + ((value >> 16) & 255) + ',' + ((value >> 8) & 255) + ',' + (value & 255) + ',' + alpha + ')'
+      }
+
+      const dpr = Math.min(typeof window !== 'undefined' && window.devicePixelRatio ? window.devicePixelRatio : 1, 2)
+      canvas.width = Math.round(CSS_W * dpr)
+      canvas.height = Math.round(CSS_H * dpr)
+      const c = canvas.getContext('2d')
+      if (c === null) return () => {}
+      const scale = CSS_W / CROP.w
+
+      const line = (a, b, color, width) => {
+        c.strokeStyle = color
+        c.lineWidth = width
+        c.beginPath()
+        c.moveTo(a.x, a.y)
+        c.lineTo(b.x, b.y)
+        c.stroke()
+      }
+
+      const drawShadow = (x, width) => {
+        const gradient = c.createRadialGradient(x, GROUND + 4, 0, x, GROUND + 4, width)
+        gradient.addColorStop(0, withAlpha(main, 0.22))
+        gradient.addColorStop(1, withAlpha(main, 0))
+        c.fillStyle = gradient
+        c.beginPath()
+        c.ellipse(x, GROUND + 4, width, width * 0.28, 0, 0, Math.PI * 2)
+        c.fill()
+      }
+
+      const drawFighter = (baseX, facing, pose, color, dim) => {
+        c.save()
+        c.translate(baseX, GROUND)
+        c.scale(facing, 1)
+        c.lineCap = 'round'
+        c.lineJoin = 'round'
+        const hip = { x: pose.x, y: -S.hipH + pose.y }
+        const torsoDir = up(pose.lean)
+        const neck = {
+          x: hip.x + torsoDir[0] * S.torso,
+          y: hip.y + torsoDir[1] * S.torso,
+        }
+        const headDir = up(pose.lean + pose.head)
+        const head = {
+          x: neck.x + headDir[0] * S.neck,
+          y: neck.y + headDir[1] * S.neck,
+        }
+        const seg = (origin, angle, l1, l2) => {
+          const d1 = down(angle[0])
+          const d2 = down(angle[1])
+          const mid = { x: origin.x + d1[0] * l1, y: origin.y + d1[1] * l1 }
+          return { mid, end: { x: mid.x + d2[0] * l2, y: mid.y + d2[1] * l2 } }
+        }
+        const legB = seg(hip, pose.legB, S.thigh, S.shin)
+        const legF = seg(hip, pose.legF, S.thigh, S.shin)
+        const armB = seg(neck, pose.armB, S.upperArm, S.foreArm)
+        const armF = seg(neck, pose.armF, S.upperArm, S.foreArm)
+
+        c.shadowColor = color
+        c.shadowBlur = 6
+        line(hip, legB.mid, dim, 8)
+        line(legB.mid, legB.end, dim, 8)
+        line(neck, armB.mid, dim, 7)
+        line(armB.mid, armB.end, dim, 7)
+
+        c.shadowBlur = 12
+        line(hip, neck, color, 9)
+        line(hip, legF.mid, color, 9)
+        line(legF.mid, legF.end, color, 9)
+
+        c.beginPath()
+        c.arc(head.x, head.y, S.headR, 0, Math.PI * 2)
+        c.fillStyle = color
+        c.fill()
+        c.shadowBlur = 0
+
+        c.shadowBlur = 12
+        line(neck, armF.mid, color, 8)
+        line(armF.mid, armF.end, color, 8)
+        c.restore()
+      }
+
+      const drawImpact = (x, y, k, size) => {
+        const alpha = 1 - k
+        const r = size * (0.25 + k * 1.25)
+        c.save()
+        c.globalAlpha = alpha
+        c.lineCap = 'round'
+        c.shadowColor = spark
+        c.shadowBlur = 16
+        c.strokeStyle = spark
+        for (let i = 0; i < 11; i += 1) {
+          const angle = (i / 11) * Math.PI * 2 + k * 0.7
+          const r0 = r * 0.38
+          const r1 = r * (0.85 + 0.35 * Math.abs(Math.sin(i * 2.3)))
+          c.lineWidth = 3.4 * (1 - k) + 0.6
+          c.beginPath()
+          c.moveTo(x + Math.cos(angle) * r0, y + Math.sin(angle) * r0)
+          c.lineTo(x + Math.cos(angle) * r1, y + Math.sin(angle) * r1)
+          c.stroke()
+        }
+        c.globalAlpha = alpha * 0.55
+        c.strokeStyle = withAlpha(main, 0.9)
+        c.lineWidth = 2.5 * (1 - k) + 0.5
+        c.beginPath()
+        c.arc(x, y, r * 0.95, 0, Math.PI * 2)
+        c.stroke()
+        c.globalAlpha = alpha * 0.9
+        c.fillStyle = spark
+        c.beginPath()
+        c.arc(x, y, size * 0.16 * (1 - k), 0, Math.PI * 2)
+        c.fill()
+        c.restore()
+      }
+
+      const drawScene = t => {
+        const poseA = sample(A_KEYS, t)
+        const poseB = sample(B_KEYS, t)
+
+        c.save()
+        const glow = c.createRadialGradient(500, GROUND, 20, 500, GROUND, 320)
+        glow.addColorStop(0, withAlpha(main, 0.1))
+        glow.addColorStop(1, withAlpha(main, 0))
+        c.fillStyle = glow
+        c.beginPath()
+        c.ellipse(500, GROUND, 320, 30, 0, 0, Math.PI * 2)
+        c.fill()
+        c.restore()
+
+        c.save()
+        const floor = c.createLinearGradient(240, 0, 760, 0)
+        floor.addColorStop(0, withAlpha(main, 0))
+        floor.addColorStop(0.18, withAlpha(main, 0.32))
+        floor.addColorStop(0.82, withAlpha(main, 0.32))
+        floor.addColorStop(1, withAlpha(main, 0))
+        c.strokeStyle = floor
+        c.lineWidth = 2
+        c.beginPath()
+        c.moveTo(240, GROUND)
+        c.lineTo(760, GROUND)
+        c.stroke()
+        c.restore()
+
+        drawShadow(A_X + poseA.x * 0.5, 40)
+        drawShadow(B_X - poseB.x * 0.5, 40)
+        drawFighter(A_X, 1, poseA, main, withAlpha(main, 0.36))
+        drawFighter(B_X, -1, poseB, muted, withAlpha(muted, 0.4))
+
+        for (const hit of HITS) {
+          const age = cyclicAge(t, hit.t, PERIOD)
+          if (age < 0.4) drawImpact(hit.x, hit.y, age / 0.4, hit.size)
+        }
+      }
+
+      const render = t => {
+        c.setTransform(1, 0, 0, 1, 0, 0)
+        c.clearRect(0, 0, canvas.width, canvas.height)
+        c.setTransform(dpr * scale, 0, 0, dpr * scale, -CROP.x * scale * dpr, -CROP.y * scale * dpr)
+        drawScene(t)
+      }
+
+      if (typeof fixedTime === 'number') {
+        render(fixedTime)
+        return () => {}
+      }
+      if (prefersReducedMotion()) {
+        render(1.5)
+        return () => {}
+      }
+
+      let frame = 0
+      let origin = 0
+      const tick = now => {
+        if (origin === 0) origin = now
+        render(((now - origin) / 1000) % PERIOD)
+        frame = requestAnimationFrame(tick)
+      }
+      frame = requestAnimationFrame(tick)
+      return () => cancelAnimationFrame(frame)
+    }
+
+    /** React wrapper around the canvas scene: owns the element and its loop. */
+    function FightCanvas() {
+      const ref = React.useRef(null)
+      React.useEffect(() => {
+        const canvas = ref.current
+        if (canvas === null) return undefined
+        return startFightScene(canvas)
+      }, [])
+      return h('canvas', {
+        ref,
+        className: 'sr-filter-art sr-filter-art-canvas',
+        'data-sr-art': 'fight',
+        'data-sr-canvas': 'fight',
+        'aria-hidden': 'true',
+      })
+    }
+
+    /**
+     * One animated vignette for a quick-entry card. The duel is a cropped canvas
+     * scene (see `startFightScene`); every other scene is a 108x44 SVG driven by
+     * CSS keyframes. Purely decorative, no text and no interaction.
      * @param scene - `fight` / `victory` / `defeat` / `mixed` / `zen`.
      * @returns the illustration element.
      */
     function cardArt(scene) {
-      const art = [artGround()]
-      if (scene === 'fight') {
-        // Attacker: cock the jab, lunge in, snap it out. Defender: rock back on
-        // the rear foot and absorb it on the forearm. Impact ticks flash on the
-        // contact frame, speed lines breathe with the lunge.
-        art.push(h('g', { key: 'speed', className: 'sr-art-speed', stroke: ART_SUCCESS, opacity: 0.35 },
-          h('path', { d: 'M8 15h12M6 21h14M10 27h10' }),
-        ))
-        art.push(h('g', { key: 'attacker', className: 'sr-art-lunge', stroke: ART_SUCCESS },
-          h('circle', { cx: 34, cy: 10.5, r: 3.2 }),
-          h('path', { d: 'M34 13.7 36.5 26' }),
-          h('path', { d: 'M36.5 26 43 38' }),
-          h('path', { d: 'M36.5 26 28.5 38' }),
-          h('path', { d: 'M34.8 17.5 24 20' }),
-          h('circle', { cx: 22.5, cy: 20.5, r: 1.5, fill: ART_SUCCESS, stroke: 'none' }),
-          h('g', { className: 'sr-art-punch' },
-            h('path', { d: 'M35.5 16.5 46 18.5 54 19.5' }),
-            h('circle', { cx: 55.5, cy: 19.6, r: 1.7, fill: ART_SUCCESS, stroke: 'none' }),
-          ),
-        ))
-        art.push(h('g', { key: 'defender', className: 'sr-art-dodge', stroke: ART_MUTED },
-          h('circle', { cx: 70, cy: 9, r: 3.2 }),
-          h('path', { d: 'M70 12.2 68.5 26' }),
-          h('path', { d: 'M68.5 26 63 38' }),
-          h('path', { d: 'M68.5 26 76 37' }),
-          h('path', { d: 'M68.8 16.2 63.5 19.5 58.8 15.8' }),
-          h('path', { d: 'M68.8 16.5 75 22.5' }),
-        ))
-        art.push(h('g', { key: 'impact', className: 'sr-art-impact', stroke: ART_SUCCESS, strokeWidth: 1.6 },
-          h('path', { d: 'M58.5 13l1-3' }),
-          h('path', { d: 'M62.5 17l3-1' }),
-          h('path', { d: 'M61.5 23l3 1' }),
-        ))
-      } else if (scene === 'victory') {
+      if (scene === 'fight') return h(FightCanvas, { key: 'fight', 'data-sr-art': 'fight' })
+      const tone = scene === 'defeat' ? ART_ERROR : (scene === 'zen' ? ART_WARN : ART_SUCCESS)
+      const art = [artGround(tone)]
+      if (scene === 'victory') {
         art.push(victoryFigure())
         art.push(...victorySparkles())
       } else if (scene === 'defeat') {
@@ -2554,8 +2852,13 @@ window.__ModuleLoader__.load({
         art.push(h('g', { key: 'breath', className: 'sr-art-halo', stroke: ART_WARN, strokeWidth: 1.3, opacity: 0.4 },
           h('path', { d: 'M46 6Q54 2 62 6' }),
         ))
-        art.push(h('g', { key: 'sitter', className: 'sr-art-breathe', stroke: ART_WARN },
-          h('circle', { cx: 54, cy: 11, r: 3.3 }),
+        art.push(h('g', {
+          key: 'sitter',
+          className: 'sr-art-breathe',
+          stroke: ART_WARN,
+          style: { filter: 'drop-shadow(0 0 1.8px ' + ART_WARN + ')' },
+        },
+          h('circle', { cx: 54, cy: 11, r: 3.3, fill: ART_WARN, stroke: 'none' }),
           h('path', { d: 'M54 14.3V25' }),
           h('path', { d: 'M54 25 42 33' }),
           h('path', { d: 'M54 25 66 33' }),
@@ -2572,13 +2875,13 @@ window.__ModuleLoader__.load({
         viewBox: '0 0 108 44',
         fill: 'none',
         stroke: 'currentColor',
-        strokeWidth: 2,
+        strokeWidth: 2.4,
         strokeLinecap: 'round',
         strokeLinejoin: 'round',
         'aria-hidden': 'true',
         focusable: 'false',
         'data-sr-art': scene,
-      }, art)
+      }, h('g', { transform: 'translate(54 22) scale(1.18) translate(-54 -22)' }, art))
     }
 
     /**

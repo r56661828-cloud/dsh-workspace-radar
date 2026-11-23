@@ -1,6 +1,6 @@
 {
   "name": "@you-renjun/dsh-session-radar",
-  "version": "0.7.1",
+  "version": "0.8.1",
   "description": "Session radar for the DSH Web GUI: every session grouped by workspace with running, completed and failed states, plus unread marks kept on the host so they agree across browsers.",
   "type": "module",
   "icon": "icon.svg",
