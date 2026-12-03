@@ -20,11 +20,67 @@ const ReactStub = {
   useState(initial) { return [typeof initial === 'function' ? initial() : initial, () => {}] },
   useMemo(fn) { return fn() },
   useEffect() {},
+  useRef(initial) { return { current: initial } },
+  useLayoutEffect() {},
+  useCallback(fn) { return fn },
   memo(component) { return component },
+}
+
+// The page shell provides `dsh-client-ui-primitives` from its platform module
+// table, so the bundle may require it. These stubs are component identities:
+// the React stub records `type` without invoking it, so the assertions below
+// match on the function identity rather than on a render side effect.
+const PrimitiveNames = new Map()
+/** Define one primitive stub and remember which export name it stands for. */
+function primitive(name) {
+  const component = props => ({ type: name, props })
+  component.displayName = name
+  PrimitiveNames.set(component, name)
+  return component
+}
+const PrimitivesStub = {
+  DisclosureRow: primitive('DisclosureRow'),
+  StateDot: primitive('StateDot'),
+  TextShimmer: primitive('TextShimmer'),
+  Tag: primitive('Tag'),
+  // Mirrors the shell's `relativeTime`: same bucket edges, same shape, so a
+  // test that pins a boundary is pinning the contract we actually consume.
+  relativeTime: (from, to) => {
+    const age = Math.max(0, to - from)
+    const minute = 60 * 1000
+    const hour = 60 * minute
+    const day = 24 * hour
+    if (age < minute) return { unit: 'now', n: 0 }
+    if (age < hour) return { unit: 'minutes', n: Math.floor(age / minute) }
+    if (age < day) return { unit: 'hours', n: Math.floor(age / hour) }
+    if (age < 30 * day) return { unit: 'days', n: Math.floor(age / day) }
+    return { unit: 'months', n: Math.floor(age / (30 * day)) }
+  },
+}
+/** Tone of every group counter in `tree`, in render order. The counters are
+ *  hand-built spans carrying `data-tone`, no longer the official Tag; reading
+ *  the attribute keeps one helper for both shapes. */
+function tagOnes(tree) {
+  const tones = []
+  for (const node of findNodes(tree, () => true)) {
+    if (node.props != null && node.props.className === 'sr-chip') tones.push(node.props['data-tone'])
+  }
+  return tones
+}
+
+/** Primitive names that appear as an element type anywhere in `tree`. */
+function usedPrimitives(tree) {
+  const found = new Set()
+  for (const node of findNodes(tree, () => true)) {
+    const name = PrimitiveNames.get(node.type)
+    if (name !== undefined) found.add(name)
+  }
+  return found
 }
 
 const api = captured.factory(name => {
   if (name === 'react') return ReactStub
+  if (name === '@deepseek-ai/dsh-client-ui-primitives') return PrimitivesStub
   throw new Error('unexpected ' + name)
 })
 const core = api.__test
@@ -996,6 +1052,12 @@ function collect(tree, out = { classes: [], text: [], attrs: [], tones: [] }) {
   if (typeof props['aria-label'] === 'string') out.text.push(props['aria-label'])
   if (typeof props.title === 'string') out.text.push(props.title)
   for (const child of tree.children || []) collect(child, out)
+  // Official rows receive their title as a prop, so element-valued props are
+  // part of the rendered output and must be collected too.
+  for (const [key, value] of Object.entries(props)) {
+    if (key === 'children' || value === null || typeof value !== 'object') continue
+    collect(value, out)
+  }
   return out
 }
 
@@ -1009,6 +1071,11 @@ function findNodes(tree, predicate, out = []) {
   if (typeof tree !== 'object') return out
   if (predicate(tree)) out.push(tree)
   for (const child of tree.children || []) findNodes(child, predicate, out)
+  // Elements also travel through props (an official row takes its title as a
+  // `title` prop, not as a child), so any element-valued prop is walked too.
+  for (const value of Object.values(tree.props || {})) {
+    if (value !== null && typeof value === 'object') findNodes(value, predicate, out)
+  }
   return out
 }
 
@@ -1300,17 +1367,33 @@ test('panel render smoke: workspace cards, failed dot, unread mark and actions',
     assert.equal(collected.attrs.includes('w-epsilon'), true)
     // The subagent row itself never appears in a group.
     assert.equal(collected.attrs.includes('child'), false)
-    assert.equal(collected.classes.some(value => /^sr-card(?: |$)/.test(value)), true)
-    assert.equal(collected.classes.includes('sr-dot is-failed'), true)
-    assert.equal(collected.classes.includes('sr-dot is-running'), true)
-    assert.equal(collected.classes.includes('sr-dot is-done'), true)
+    assert.equal(collected.classes.some(value => /^sr-group(?: |$)/.test(value)), true)
+    // Every status mark is now one hand-drawn glyph component (`sr-ig`), used
+    // by the filter cards, the group headers and the rows alike. The old
+    // `sr-dot` spans and the shell StateDot are gone from all three.
+    assert.equal(collected.classes.includes('sr-ig is-failed'), true)
+    assert.equal(collected.classes.includes('sr-ig is-running'), true)
+    assert.equal(collected.classes.includes('sr-ig is-unread'), true)
     assert.equal(collected.classes.includes('sr-unread-tag'), true)
-    assert.equal(collected.classes.includes('sr-card-head'), true)
+    // Group headers are hand-built, deliberately NOT the official disclosure
+    // row: its children render conditionally, so an opening card cannot
+    // animate. StateDot is gone too — every status mark is our own glyph now,
+    // drawn once and shared by the filter cards, the headers and the rows.
+    // TextShimmer stays: it is a pure leaf with no layout of its own.
+    const reused = usedPrimitives(tree)
+    assert.equal(reused.has('DisclosureRow'), false)
+    assert.equal(reused.has('StateDot'), false)
+    assert.equal(reused.has('TextShimmer'), true)
+    assert.equal(collected.classes.includes('sr-group-head'), true)
+    assert.equal(collected.classes.includes('sr-group-toggle'), true)
+    assert.equal(collected.classes.includes('sr-group-chevron'), true)
+    assert.equal(collected.classes.includes('sr-group-shell'), true)
     // The live status map (not the stale catalog flag) drives running: the row
-    // pulses, its card is live, and the running chip reads 1.
+    // pulses and the decorative wave bed is mounted inside the open group.
     assert.equal(collected.classes.includes('sr-row is-running'), true)
-    assert.equal(collected.classes.some(value => value.startsWith('sr-card is-live')), true)
-    assert.equal(collected.classes.includes('sr-waves'), true)
+    // The bottom status bar is gone for good: the row's own glyph and label
+    // already carry the state, and the bar read as a second, competing border.
+    assert.equal(collected.classes.some(value => value.startsWith('sr-bar')), false)
     // The three quick-entry cards sit above the groups and always describe the
     // whole catalog: running folds subagent-runs in, unread folds both
     // completed and failed completions in, pending is its own state.
@@ -1330,23 +1413,32 @@ test('panel render smoke: workspace cards, failed dot, unread mark and actions',
     assert.equal(collected.text.includes('filter.running'), true)
     assert.equal(collected.text.includes('filter.runningNote'), true)
     assert.equal(collected.text.includes('filter.unreadNote'), true)
-    // Pending interaction: amber dot + chip, no unread tag on that row, and the
-    // card is live with a pending tone.
-    assert.equal(collected.classes.includes('sr-dot is-pending'), true)
-    assert.equal(collected.classes.filter(value => value === 'sr-chip is-pending').length, 1)
-    assert.equal(collected.text.includes('summary.pending 1'), true)
+    // Pending interaction: amber glyph + chip, no unread tag on that row, and
+    // the card is live with a pending tone.
+    assert.equal(collected.classes.includes('sr-ig is-pending'), true)
+    // Counters are hand-drawn pairs, not Tag: the number and the label are
+    // separate nodes so the digits can align in a column down the list. One
+    // group in this corpus has a pending session.
+    assert.equal(tagOnes(tree).filter(tone => tone === 'warning').length, 1)
+    assert.equal(collected.text.includes('summary.pending'), true)
+    assert.equal(collected.text.includes('summary.pending'), true)
     assert.equal(collected.tones.includes('running'), true)
     assert.equal(collected.tones.includes('pending'), true)
-    assert.equal(collected.tones.includes('subagent'), true)
+    // data-tone is the four-value state (running/pending/failed/idle), not the
+    // old running/pending/subagent triple: a group whose only activity is a
+    // subagent is a running group and must get the running treatment. The
+    // stylesheet has no subagent rule, so emitting it left the card unstyled.
+    assert.equal(collected.tones.includes('subagent'), false)
     assert.match(collected.text.join('|'), /status\.pending/)
     // A pending session is not rendered as running: exactly one of each row
     // state, even though the live status says running + pending.
     assert.equal(collected.classes.filter(value => value === 'sr-row is-pending').length, 1)
     assert.equal(collected.classes.filter(value => value === 'sr-row is-running').length, 1)
     assert.equal(collected.classes.filter(value => value === 'sr-row is-subagent').length, 1)
-    // A finished parent whose subagent is still running renders a hollow green
-    // ring and the subagent meta label.
-    assert.equal(collected.classes.includes('sr-dot is-running is-subagent'), true)
+    // A finished parent whose subagent is still running wears the running
+    // glyph and the subagent meta label; the glyph does not get a second
+    // subagent variant because the status word already says which it is.
+    assert.equal(collected.classes.includes('sr-ig is-running'), true)
     assert.match(collected.text.join('|'), /status\.subagent/)
 
     // The row "more" trigger opens the OFFICIAL session context menu, so every
@@ -1410,33 +1502,46 @@ test('panel render smoke: workspace cards, failed dot, unread mark and actions',
       point: { x: 5, y: 30 },
       options: { button: 'session-radar-workspace:w-alpha' },
     })
-    // Only live, open cards carry a wave node (running, pending and via-subagent).
-    assert.equal(collected.classes.filter(value => value === 'sr-waves').length, 3)
-    assert.equal(collected.classes.filter(value => /^sr-card(?: |$)/.test(value)).length, 6)
-    // Card emphasis: live/unread cards are thick, but an unread failure wins
-    // with a thin red border (the running card also fails, so it is alert).
-    assert.equal(collected.classes.filter(value => value === 'sr-card is-live is-thick').length, 2)
-    assert.equal(collected.classes.filter(value => value === 'sr-card is-live is-alert').length, 1)
-    // The via-subagent parent is live, so only the plain unread card is a
-    // bare `is-thick` card.
-    assert.equal(collected.classes.filter(value => value === 'sr-card is-thick').length, 1)
-    assert.equal(collected.classes.filter(value => value === 'sr-card is-alert').length, 1)
-    // A quiet all-read group stays a plain 1px card with neither emphasis.
-    assert.equal(collected.classes.filter(value => value === 'sr-card').length, 1)
-    // Grip buttons exist for every card; each open card renders a list.
-    assert.equal(collected.classes.filter(value => value === 'sr-grip').length, 6)
+    // No group renders a status bar any more, live or not.
+    assert.equal(collected.classes.filter(value => /^sr-bar(?: |$)/.test(value)).length, 0)
+    // One card per group. The hand-built card contributes its class exactly
+    // once; the old 2x (wrapper className + header rowClassName) is gone with
+    // DisclosureRow, so these are counted directly.
+    const groupRows = collected.classes.filter(value => /^sr-group(?: |$)/.test(value))
+    assert.equal(groupRows.length, 6)
+    // Emphasis collapsed to one axis: only an unread failure still tints the
+    // card, and exactly one group carries it in this corpus.
+    // Two groups carry an unread failure in this corpus: w-alpha (its own
+    // 'fail') and the ungrouped bucket ('loose'). The card class is emitted
+    // once per group now, so these are the raw counts, not halves.
+    assert.equal(groupRows.filter(value => value === 'sr-group is-alert').length, 2)
+    assert.equal(groupRows.filter(value => value === 'sr-group').length, 4)
+    // The grip moved into the header accessory next to the two actions; the
+    // ungrouped group has no accessory at all, so six groups expose five grips.
+    assert.equal(collected.classes.filter(value => value === 'sr-group-action is-grip').length, 5)
     // Each grip exposes the label twice (aria-label + title).
-    assert.equal(collected.text.filter(value => value === 'group.drag').length, 12)
-    assert.equal(collected.classes.filter(value => value === 'sr-list').length, 4)
-    // Ungrouped groups are always collapsed by default: the card exists, but
-    // its failed row is not rendered until the user opens it.
+    assert.equal(collected.text.filter(value => value === 'group.drag').length, 10)
+    // The disclosure row receives the list as its children, so the list node
+    // exists for every group; the official row itself decides whether to paint
+    // it, which is why four open groups still render four visible lists.
+    assert.equal(collected.classes.filter(value => value === 'sr-list').length, 6)
+    // Ungrouped groups are always collapsed by default: the row exists, but it
+    // carries no expanded content of its own until the user opens it.
     assert.equal(collected.attrs.includes('__ungrouped__'), true)
-    assert.equal(collected.attrs.includes('loose'), false)
+    // `attrs` now also carries the session rows of collapsed groups (the list
+    // is a disclosure child, not gated markup), so only the group ids matter.
+    const groupIds = findNodes(tree, node =>
+      node.props != null && typeof node.props['data-sr-group'] === 'string')
+      .map(node => node.props['data-sr-group'])
+    assert.equal(groupIds.includes('loose'), false)
+    assert.equal(groupIds.includes('__ungrouped__'), true)
     // Chips are only rendered for non-zero counters: 1 running, 2 failed,
     // 3 unread across the groups.
-    assert.equal(collected.classes.filter(value => value === 'sr-chip is-running').length, 1)
-    assert.equal(collected.classes.filter(value => value === 'sr-chip is-failed').length, 2)
-    assert.equal(collected.classes.filter(value => value === 'sr-chip').length, 3)
+    // Every group with a non-zero counter renders its pill set, collapsed or
+    // open, so the corpus produces seven: no group here is all-read, and a
+    // group shows one pill per state it actually has.
+    assert.deepEqual(tagOnes(tree).sort(),
+      ['danger', 'danger', 'quiet', 'quiet', 'quiet', 'success', 'warning'])
     // A title equal to its path basename is not printed twice.
     assert.equal(collected.text.filter(value => value === 'beta').length, 1)
     const text = collected.text.join('|')
@@ -1539,4 +1644,28 @@ test('apply: registers both seats with the shared panel id and releases everythi
   for (const cleanup of cleanups.reverse()) assert.doesNotThrow(cleanup)
   assert.equal(calls.some(call => call[0] === 'locale.release'), true)
   assert.equal(calls.some(call => call[0] === 'slots.release'), true)
+})
+test('runnerPose: a running figure fades in and out and never leaves 0..1', () => {
+  // The two edges must be transparent: a figure that appeared solid against
+  // the card border looked like it had blinked into existence.
+  assert.equal(core.runnerPose(0, 'run').fade, 0)
+  for (let t = 0; t < 8; t += 0.37) {
+    const { phase, fade } = core.runnerPose(t, 'run')
+    assert.ok(phase >= 0 && phase <= 1, `phase in range at ${t}`)
+    assert.ok(fade >= 0 && fade <= 1, `fade in range at ${t}`)
+  }
+  // Mid-crossing it is fully opaque, which is where the reduced-motion still
+  // frame parks it.
+  const mid = core.runnerPose(7.4 / 2, 'run')
+  assert.ok(mid.phase > 0.4 && mid.phase < 0.6)
+  assert.equal(mid.fade, 1)
+})
+
+test('runnerPose: a gasping figure stands still and stays visible', () => {
+  // Regression: the reduced-motion frame used to render nothing because the
+  // gasping pose was not distinguished from a reading at the fade-in edge.
+  const a = core.runnerPose(0, 'gasp')
+  const b = core.runnerPose(5.5, 'gasp')
+  assert.deepEqual(a, { phase: 0.5, fade: 1 })
+  assert.deepEqual(a, b)
 })

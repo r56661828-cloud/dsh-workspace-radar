@@ -3,6 +3,16 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
+    /**
+     * Official Web-shell primitives. The package is a Web-shell seed word
+     * (`PLATFORM_MODULES`), so requesting it needs no bundle of our own and
+     * no build step: the shell hands us the very same module instance its
+     * own panels render with, which is what keeps the group rows, the state
+     * dots and the running shimmer pixel-identical to the rest of the GUI.
+     */
+    const primitives = require('@deepseek-ai/dsh-client-ui-primitives')
+    const relativeTime = primitives.relativeTime
+    const TextShimmer = primitives.TextShimmer
 
     /** Sidebar row id and the key of the main-slot page that row switches to. */
     const PANEL_ID = 'session-radar'
@@ -706,17 +716,55 @@ window.__ModuleLoader__.load({
      * @param subagentCount - running direct subagents (map or scalar).
      * @returns whether the row is unread.
      */
-    function isUnreadRow(row, readState, statusMap, subagentCount) {
+    function isUnreadRow(row, readState, statusMap, subagentCount, outcomes) {
       if (!isRecord(row)) return false
       if (runningOf(row, statusMap) || pendingOf(row, statusMap)) return false
       if (subagentCountOf(row, subagentCount) > 0) return false
       if (!isRecord(readState) || readState.loaded !== true) return false
-      const updatedAt = Number(row.updatedAt)
-      if (!Number.isFinite(updatedAt)) return false
       const id = typeof row.id === 'string' ? row.id : ''
+      // Unread means "something happened after the last time this was opened".
+      //
+      // DSH itself defines no unread state -- the sidebar has no such concept,
+      // and the green dot people see there comes from a third-party plugin, not
+      // from the shell. So this rule is ours: the clock that matters is the
+      // later of the catalog's `updatedAt` and the session's own outcome time.
+      // Using `updatedAt` alone hid the common case in this very list: you open
+      // a session while it is still working, the mark lands a few seconds before
+      // the finish, and the finished result therefore counts as already seen.
+      const updatedAt = Number(row.updatedAt)
+      const entry = id !== '' && isRecord(outcomes) ? outcomes[id] : undefined
+      const outcomeAt = isRecord(entry) ? Number(entry.at) : 0
+      const changedAt = Math.max(
+        Number.isFinite(updatedAt) ? updatedAt : 0,
+        Number.isFinite(outcomeAt) ? outcomeAt : 0,
+      )
+      if (changedAt <= 0) return false
       const marked = id !== '' && isRecord(readState.read) ? Number(readState.read[id] ?? 0) : 0
       const baseline = Number(readState.baseline)
-      return updatedAt > Math.max(Number.isFinite(marked) ? marked : 0, Number.isFinite(baseline) ? baseline : 0)
+      return changedAt > Math.max(Number.isFinite(marked) ? marked : 0, Number.isFinite(baseline) ? baseline : 0)
+    }
+
+    /**
+     * The instant a read mark should carry for one session.
+     *
+     * Must mirror `isUnreadRow` exactly. If marking used `updatedAt` while the
+     * unread test used `max(updatedAt, outcome.at)`, opening a session that had
+     * just finished would write a mark older than its own finish and the row
+     * would immediately turn unread again -- a mark that never sticks.
+     * @param row - session catalog row, possibly absent.
+     * @param outcomes - outcome map, possibly absent.
+     * @returns the epoch milliseconds to store as the read mark.
+     */
+    function readMarkFor(row, outcomes) {
+      const updatedAt = isRecord(row) ? Number(row.updatedAt) : NaN
+      const id = isRecord(row) && typeof row.id === 'string' ? row.id : ''
+      const entry = id !== '' && isRecord(outcomes) ? outcomes[id] : undefined
+      const outcomeAt = isRecord(entry) ? Number(entry.at) : 0
+      const changedAt = Math.max(
+        Number.isFinite(updatedAt) ? updatedAt : 0,
+        Number.isFinite(outcomeAt) ? outcomeAt : 0,
+      )
+      return changedAt
     }
 
     /**
@@ -827,7 +875,7 @@ window.__ModuleLoader__.load({
       if (status === 'running') return 0
       if (status === 'pending') return 1
       if (status === 'subagent') return 2
-      return isUnreadRow(row, readState, statusMap, subagentCounts) ? 3 : 4
+      return isUnreadRow(row, readState, statusMap, subagentCounts, outcomes) ? 3 : 4
     }
 
     /**
@@ -871,7 +919,7 @@ window.__ModuleLoader__.load({
       const counts = { running: 0, pending: 0, subagents: 0, unread: 0, failed: 0, unreadFailed: 0 }
       for (const row of sessions) {
         const status = statusOf(row, outcomes, statusMap, subagentCounts)
-        const unread = isUnreadRow(row, readState, statusMap, subagentCounts)
+        const unread = isUnreadRow(row, readState, statusMap, subagentCounts, outcomes)
         if (status === 'running') counts.running += 1
         if (status === 'pending') counts.pending += 1
         if (status === 'subagent') counts.subagents += 1
@@ -960,7 +1008,7 @@ window.__ModuleLoader__.load({
      * @param toId - id it was dropped on.
      * @returns a new order array (a copy when the move is impossible).
      */
-    function moveGroupId(ids, fromId, toId) {
+    function moveGroupId(ids, fromId, toId, below = null) {
       const list = (Array.isArray(ids) ? ids : []).filter(id => typeof id === 'string')
       const from = list.indexOf(fromId)
       const to = list.indexOf(toId)
@@ -968,8 +1016,12 @@ window.__ModuleLoader__.load({
       const next = list.slice()
       next.splice(from, 1)
       const target = next.indexOf(toId)
-      if (from < to) next.splice(target + 1, 0, fromId)
-      else next.splice(target, 0, fromId)
+      // Without a pointer verdict (keyboard, or a drop that reports no position)
+      // fall back to the direction rule that has always made a drag feel right:
+      // moving down lands after the target, moving up lands before it. An
+      // explicit `below` from the pointer overrides that in either direction.
+      const after = below === null ? from < to : below
+      next.splice(after ? target + 1 : target, 0, fromId)
       return next
     }
 
@@ -1054,7 +1106,7 @@ window.__ModuleLoader__.load({
         const status = statusOf(row, view.outcomes, statusMap, subagentCounts)
         if (activeFilter === 'running') return status === 'running' || status === 'subagent'
         if (activeFilter === 'pending') return status === 'pending'
-        return isUnreadRow(row, view, statusMap, subagentCounts)
+        return isUnreadRow(row, view, statusMap, subagentCounts, view.outcomes)
       }
       const filtered = []
       for (const group of groups) {
@@ -1167,15 +1219,16 @@ window.__ModuleLoader__.load({
      * @returns localized relative time text.
      */
     function formatRelative(ts, now, t) {
-      const raw = now - ts
-      const elapsed = Number.isFinite(raw) ? Math.max(0, raw) : 0
-      const minute = 60 * 1000
-      const hour = 60 * minute
-      const day = 24 * hour
-      if (elapsed < minute) return t('time.justNow')
-      if (elapsed < hour) return t('time.minutes', { n: Math.floor(elapsed / minute) })
-      if (elapsed < day) return t('time.hours', { n: Math.floor(elapsed / hour) })
-      if (elapsed < 7 * day) return t('time.days', { n: Math.floor(elapsed / day) })
+      // The bucket boundaries are the shell's, not ours: `relativeTime` is the
+      // same helper the rest of the GUI uses, so a session never claims a
+      // different age here than it would on a card elsewhere. Only the wording
+      // stays local, and past a week the radar deliberately switches to an
+      // absolute date instead of "3 months ago".
+      const { unit, n } = relativeTime(ts, now)
+      if (unit === 'now') return t('time.justNow')
+      if (unit === 'minutes') return t('time.minutes', { n })
+      if (unit === 'hours') return t('time.hours', { n })
+      if (unit === 'days' && n < 7) return t('time.days', { n })
       return formatDate(ts)
     }
 
@@ -1231,30 +1284,49 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-primary);
   font-size: 13px;
 }
+/* Layout order is deliberate, top to bottom:
+   1. a single-line header — the panel's name and its two actions, nothing else,
+      because a title block that wraps costs the scrolling list a whole row;
+   2. the three counters, which are the panel's real dashboard and the reason
+      someone opens it;
+   3. the active-filter bar, which only appears underneath the counters so the
+      control and the state it describes stay adjacent;
+   4. the workspace groups, which take every pixel that is left. */
 [data-dsh-session-radar] .sr-header {
   display: flex;
   flex: none;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 8px 12px;
-  padding: 14px 14px 12px;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--dsw-alias-border-l1);
   background: var(--dsw-alias-bg-layer-1);
 }
 [data-dsh-session-radar] .sr-heading {
-  flex: 1 1 140px;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: 8px;
   min-width: 0;
 }
 [data-dsh-session-radar] .sr-title {
+  flex: none;
   margin: 0;
   font-size: 14px;
   font-weight: 600;
+  letter-spacing: -0.01em;
 }
+/* The subtitle rides on the title's baseline instead of under it: the same
+   information, one line saved, and it truncates rather than pushing the
+   actions onto a second row. */
 [data-dsh-session-radar] .sr-subtitle {
-  margin: 4px 0 0;
+  overflow: hidden;
+  margin: 0;
   font-size: 12px;
   line-height: 1.35;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 [data-dsh-session-radar] .sr-actions {
   display: flex;
@@ -1280,14 +1352,18 @@ window.__ModuleLoader__.load({
   opacity: 0.55;
   cursor: default;
 }
+/* A failure banner belongs above everything, not wedged inside the header
+   flex line where it wraps into the actions. */
 [data-dsh-session-radar] .sr-status {
-  flex: 1 0 100%;
+  flex: none;
   margin: 0;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
   font-size: 12px;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-state-error-primary);
 }
 [data-dsh-session-radar] .sr-status.is-error {
-  color: var(--dsw-alias-state-error-primary);
   font-weight: 600;
 }
 [data-dsh-session-radar] .sr-filters {
@@ -1295,7 +1371,7 @@ window.__ModuleLoader__.load({
   flex: none;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
-  padding: 10px 14px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--dsw-alias-border-l1);
   background: var(--dsw-alias-bg-layer-1);
 }
@@ -1501,146 +1577,330 @@ window.__ModuleLoader__.load({
   text-align: center;
   color: var(--dsw-alias-label-secondary);
 }
-[data-dsh-session-radar] .sr-card {
+/*
+ * Group cards are hand-built, deliberately not the shell's DisclosureRow: it
+ * renders its children conditionally, so an opening card cannot animate.
+ * TextShimmer and relativeTime are still reused -- they are leaf widgets with
+ * no layout of their own to fight. Everything else below is ours: the glyphs,
+ * the counter strip, the collapsible shell and the drag feedback, all styled
+ * from the same tone variable.
+ */
+/* ---------------------------------------------------------------------------
+   Group card — hand-built, not a themed DisclosureRow.
+
+   Direction: industrial utility. The card is a machined panel, not a rounded
+   chip: a hairline top edge that lights up in the state colour, a 3px rail on
+   the left that behaves like a status lamp, and counters in tabular figures so
+   a column of numbers reads as a column. The one playful thing is the open
+   animation: the body springs past its own height and settles, because that is
+   the only motion that explains where the extra rows came from.
+   --------------------------------------------------------------------------- */
+[data-dsh-session-radar] .sr-group {
   position: relative;
-  display: flex;
   flex: none;
+  display: flex;
   flex-direction: column;
-  overflow: hidden;
-  isolation: isolate;
   border: 1px solid var(--dsw-alias-border-l1);
-  border-width: 1px;
   border-radius: 10px;
   background: var(--dsw-alias-bg-layer-2);
+  overflow: hidden;
+  /* Only compositor-friendly properties transition here. */
+  transition:
+    border-color 160ms ease,
+    background-color 160ms ease,
+    box-shadow 160ms ease,
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
-[data-dsh-session-radar] .sr-card[data-tone='running'] {
-  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 30%, var(--dsw-alias-border-l1));
-}
-[data-dsh-session-radar] .sr-card[data-tone='pending'] {
-  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 45%, var(--dsw-alias-border-l1));
-}
-[data-dsh-session-radar] .sr-card[data-tone='subagent'] {
-  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, var(--dsw-alias-border-l1));
-}
-[data-dsh-session-radar] .sr-card.is-thick {
-  border-width: 2px;
-}
-[data-dsh-session-radar] .sr-card.is-alert {
-  border-color: var(--dsw-alias-state-error-primary);
-  border-width: 1px;
-}
-[data-dsh-session-radar] .sr-card.is-dragging {
-  opacity: 0.5;
-}
-[data-dsh-session-radar] .sr-card.is-drop-target {
-  outline: 2px dashed var(--dsw-alias-brand-primary);
-  outline-offset: -2px;
-}
-[data-dsh-session-radar] .sr-waves {
+/* The state lamp: a full-height rail on the left edge. Every tone is a variable
+   so the four states never need a separate rule each. */
+[data-dsh-session-radar] .sr-group::after {
+  content: '';
   position: absolute;
+  top: 0;
   bottom: 0;
   left: 0;
-  z-index: 0;
-  width: 200%;
-  height: 56px;
+  width: 3px;
+  border-radius: 10px 0 0 10px;
+  background: var(--sr-tone-color, var(--dsw-alias-state-idle-primary));
+  opacity: 0.55;
+  transition: opacity 160ms ease;
   pointer-events: none;
-  /* Fade the crest into the card so the bed never reads as a solid block. */
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 38%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 38%);
-  animation: dsh-session-radar-waves 18s linear infinite;
 }
-[data-dsh-session-radar] .sr-wave {
-  fill: var(--dsw-alias-brand-primary);
+[data-dsh-session-radar] .sr-group[data-tone="running"] { --sr-tone-color: var(--dsw-alias-state-success-primary); }
+[data-dsh-session-radar] .sr-group[data-tone="pending"] { --sr-tone-color: var(--dsw-alias-state-warn-primary); }
+[data-dsh-session-radar] .sr-group[data-tone="failed"] { --sr-tone-color: var(--dsw-alias-state-error-primary); }
+[data-dsh-session-radar] .sr-group[data-tone="idle"] { --sr-tone-color: var(--dsw-alias-state-idle-primary); }
+[data-dsh-session-radar] .sr-group:hover {
+  border-color: var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-3);
 }
-[data-dsh-session-radar] .sr-wave-back {
-  fill-opacity: 0.05;
-}
-[data-dsh-session-radar] .sr-wave-front {
-  fill-opacity: 0.09;
-}
-[data-dsh-session-radar] .sr-card[data-tone='running'] .sr-wave {
-  fill: var(--dsw-alias-state-success-primary);
-}
-[data-dsh-session-radar] .sr-card[data-tone='pending'] .sr-wave {
-  fill: var(--dsw-alias-state-warn-primary);
-}
-[data-dsh-session-radar] .sr-card[data-tone='subagent'] .sr-wave {
-  fill: var(--dsw-alias-state-success-primary);
-}
-[data-dsh-session-radar] .sr-card[data-tone='running'] .sr-wave-back {
-  fill-opacity: 0.07;
-}
-[data-dsh-session-radar] .sr-card[data-tone='running'] .sr-wave-front {
-  fill-opacity: 0.12;
-}
-[data-dsh-session-radar] .sr-card[data-tone='pending'] .sr-wave-back {
-  fill-opacity: 0.06;
-}
-[data-dsh-session-radar] .sr-card[data-tone='pending'] .sr-wave-front {
-  fill-opacity: 0.11;
-}
-[data-dsh-session-radar] .sr-card[data-tone='running'] .sr-waves {
-  animation-duration: 9s;
-}
-[data-dsh-session-radar] .sr-card[data-tone='pending'] .sr-waves {
-  animation-duration: 13s;
-}
-[data-dsh-session-radar] .sr-card[data-tone='subagent'] .sr-waves {
-  animation-duration: 11s;
-}
-[data-dsh-session-radar] .sr-card[data-tone='subagent'] .sr-wave-back {
-  fill-opacity: 0.14;
-}
-[data-dsh-session-radar] .sr-card[data-tone='subagent'] .sr-wave-front {
-  fill-opacity: 0.22;
-}
-@keyframes dsh-session-radar-waves {
-  from {
-    transform: translateX(0);
-  }
-  to {
-    transform: translateX(-50%);
-  }
-}
-[data-dsh-session-radar] .sr-card-bar {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-}
-[data-dsh-session-radar] .sr-grip {
-  display: inline-flex;
-  flex: none;
-  align-self: stretch;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  padding: 0 2px 0 8px;
-  border: 0;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  cursor: grab;
-  opacity: 0.65;
-}
-[data-dsh-session-radar] .sr-grip:hover,
-[data-dsh-session-radar] .sr-grip:focus-visible {
-  color: var(--dsw-alias-label-primary);
+[data-dsh-session-radar] .sr-group:hover::after,
+[data-dsh-session-radar] .sr-group[data-open]::after {
   opacity: 1;
 }
-[data-dsh-session-radar] .sr-grip:active {
+[data-dsh-session-radar] .sr-group[data-open] {
+  border-color: color-mix(in srgb, var(--sr-tone-color) 34%, var(--dsw-alias-border-l1));
+  background: color-mix(in srgb, var(--sr-tone-color) 4%, var(--dsw-alias-bg-layer-2));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--sr-tone-color) 22%, transparent),
+    0 2px 10px -4px rgba(0, 0, 0, 0.5);
+}
+[data-dsh-session-radar] .sr-group.is-alert {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent);
+}
+
+/* -- drag feedback --------------------------------------------------------- */
+/* Three states, all driven by classes the drag handlers already set. They share
+   the compositor-only rule: only transform, opacity and colour move, so a
+   20-card list does not reflow while the pointer sweeps it.
+
+   1. is-dragging    the card being carried dims its header.
+   2. is-drop-target the card under the pointer becomes the slot: it glows.
+   3. is-settling    the card that just landed snaps into its new slot.
+
+   The landing side is deliberately not a state. Splitting the target into an
+   upper and a lower half made one gesture produce two different orders, and
+   which one you got depended on a few pixels of cursor height -- invisible, and
+   not something anyone should have to aim for. The target card is the verdict. */
+/* Fading the whole card turned an expanded 7-session card into a grey slab.
+   The signal belongs to the header, which is what the pointer is carrying;
+   the body only quiets down, it does not disappear. */
+[data-dsh-session-radar] .sr-group.is-dragging {
+  border-style: dashed;
+  transform: scale(0.988);
+  transition:
+    opacity 140ms ease,
+    transform 140ms ease;
+}
+[data-dsh-session-radar] .sr-group.is-dragging > .sr-group-head {
+  opacity: 0.4;
+}
+/* Blue, not the brand token: this theme resolves --dsw-alias-brand-primary to
+   near-white (#f9fafb), which as a drop highlight is indistinguishable from a
+   plain border. The business state colour is the one that stays visibly blue in
+   every theme, and it never collides with the four status tones. */
+/* The verdict is the card itself, so the highlight is the whole card. The old
+   seam marked one inner edge to say which side the card would land on; with the
+   landing side gone there is no side left to mark, and a bar on an arbitrary
+   edge would simply be wrong. The border thickens into the business blue, the
+   card lifts a step, and that is the entire promise: drop here and this is the
+   slot you take. */
+[data-dsh-session-radar] .sr-group.is-drop-target {
+  border-color: var(--dsw-alias-state-business-primary);
+  box-shadow:
+    inset 0 0 0 1px var(--dsw-alias-state-business-primary),
+    0 0 18px -4px color-mix(in srgb, var(--dsw-alias-state-business-primary) 55%, transparent);
+  transform: scale(1.008);
+  transition:
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 160ms ease,
+    box-shadow 160ms ease;
+}
+/* Cards are parked at their old position with this offset for exactly one frame
+   after a drop, then released from it: the transition is what carries them into
+   their new slot. It is a transform, so the reorder never triggers layout, and
+   because every card ends on a real laid-out position the list cannot drift. */
+[data-dsh-session-radar] .sr-group[style*='--sr-flip'] {
+  transform: translateY(var(--sr-flip, 0px));
+  /* Parking must be instant. The base card rule transitions transform, so
+     without this the card would animate *into* the offset and then animate
+     back out of it -- a full round trip that reads as a shove. The FLIP offset
+     exists only to be a start position; the motion is the release, below. */
+  transition: none !important;
+}
+[data-dsh-session-radar] .sr-group.is-releasing {
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+[data-dsh-session-radar] .sr-group.is-settling {
+  animation: dsh-session-radar-settle 300ms cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+@keyframes dsh-session-radar-settle {
+  0% {
+    transform: scale(0.97);
+  }
+  60% {
+    transform: scale(1.008);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* -- header ---------------------------------------------------------------- */
+[data-dsh-session-radar] .sr-group-head {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 60px;
+  padding: 0 10px 0 6px;
+  box-sizing: border-box;
+}
+/* The runner fills the header and sits under everything else in it. It is
+   pointer-transparent so it can never eat a click meant for the grip or the
+   toggle, and it is clipped by the card's own overflow so a figure at the
+   edge cannot bleed past the rounded corner. */
+[data-dsh-session-radar] .sr-group-runner {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  display: block;
+}
+/* Every real control in the header needs to paint above the runner. The
+   toggle already stretches, so raising the three action types plus the chip
+   strip covers the whole interactive surface. */
+[data-dsh-session-radar] .sr-group-head > :not(.sr-group-runner) {
+  position: relative;
+  z-index: 1;
+}
+/* The grip now leads the card, so it owns the gutter the toggle used to. It is
+   dimmed at rest and lights up on hover or keyboard focus, which keeps the
+   header quiet without making the reorder handle a secret. */
+[data-dsh-session-radar] .sr-group-head > .sr-group-action.is-grip {
+  flex: none;
+  width: 20px;
+  height: 26px;
+  margin-right: 0;
+  border-radius: 5px;
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 0.5;
+  cursor: grab;
+}
+[data-dsh-session-radar] .sr-group:hover .sr-group-head > .sr-group-action.is-grip,
+[data-dsh-session-radar] .sr-group-head > .sr-group-action.is-grip:focus-visible {
+  opacity: 1;
+}
+[data-dsh-session-radar] .sr-group-head > .sr-group-action.is-grip:active {
   cursor: grabbing;
 }
-[data-dsh-session-radar] .sr-grip:focus-visible {
-  outline: 1px solid var(--dsw-alias-brand-primary);
-  outline-offset: -2px;
+[data-dsh-session-radar] .sr-group-toggle {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 60px;
+  padding: 0 8px 0 6px;
+  border: 0;
+  background: none;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
 }
-[data-dsh-session-radar] .sr-card-actions {
+[data-dsh-session-radar] .sr-group-toggle:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+/* The counters and the actions are pushed to the trailing edge as one block; a
+   spacer keeps the chevron adjacent to the name it belongs to. */
+[data-dsh-session-radar] .sr-group-toggle > .sr-group-meta {
+  margin-right: auto;
+}
+[data-dsh-session-radar] .sr-group-glyph {
   display: flex;
   flex: none;
-  gap: 2px;
-  padding-right: 6px;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
 }
-[data-dsh-session-radar] .sr-card-action {
+/* The name shrinks before the counters do: a long workspace path must never
+   push the numbers out of the card. */
+[data-dsh-session-radar] .sr-group-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-dsh-session-radar] .sr-group-meta {
+  flex: none;
+  font-size: var(--dsh-content-font-size-secondary, 11px);
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* Chevron: a chevron drawn from two borders, rotated on open. No icon font, no
+   SVG, and the rotation is a transform so it stays on the compositor. */
+[data-dsh-session-radar] .sr-group-chevron {
+  position: relative;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform 260ms cubic-bezier(0.16, 1, 0.3, 1), color 160ms ease;
+}
+[data-dsh-session-radar] .sr-group-chevron::before {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg);
+}
+/* No rule under the header. It was drawn in the group's tone colour at 14%,
+   which read as a second, quieter status bar competing with the state rail on
+   the left edge. The rail already says what the group is doing; a line under
+   the header only made the card look underlined. */
+/* Rows hang off the title, not off the card edge: the indent is what says the
+   list belongs to this group rather than to the sidebar. */
+[data-dsh-session-radar] .sr-group[data-open] .sr-group-shell .sr-list {
+  padding-left: 34px;
+}
+[data-dsh-session-radar] .sr-group[data-open] .sr-group-chevron {
+  color: var(--sr-tone-color);
+  transform: rotate(180deg);
+}
+[data-dsh-session-radar] .sr-group-toggle:hover .sr-group-chevron {
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* -- group actions --------------------------------------------------------- */
+/* Without this block the three controls render as bare browser buttons: grey
+   chips butted against each other, which is exactly how they used to look.
+   They sit at low opacity rather than none: a control that has to be
+   discovered before it can be used is a control that will not be found. */
+[data-dsh-session-radar] .sr-group-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  /* 4px between targets: big enough that the three read as separate controls
+     and not as one grey blob, small enough to stay a tight trailing cluster. */
+  gap: 4px;
+  padding-right: 2px;
+}
+/* The new-session and overflow targets are sized to their icons. The base
+   22px box was cut for a 13px glyph; the glyphs are now 17 and 18, so the hit
+   area grows with them rather than leaving a big icon in a small button. The
+   grip keeps its own 20x26 box and is deliberately unaffected. */
+[data-dsh-session-radar] .sr-group-actions > .sr-group-action {
+  width: 29px;
+  height: 29px;
+  border-radius: 6px;
+  /* The buttons grew with their glyphs; this keeps a mid-transition frame from
+     squeezing the chip strip into them, which showed up as the unread pill
+     sliding under the + for one paint. */
+  flex: 0 0 auto;
+}
+/* The chip strip gives way before it overlaps anything: it is data, and losing
+   a few pixels of padding reads far better than a pill rendered on top of a
+   button. */
+[data-dsh-session-radar] .sr-group-chips {
+  min-width: 0;
+  overflow: hidden;
+}
+[data-dsh-session-radar] .sr-group-action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1648,97 +1908,152 @@ window.__ModuleLoader__.load({
   height: 22px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 5px;
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 1;
   cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+  /* Quiet, never hidden. Hiding these on idle made the drag handle a secret:
+     there is no other way to start a reorder, so it has to be findable at
+     rest. Hovering only promotes the colour. */
+  opacity: 0.55;
+  transition:
+    opacity 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease;
 }
-[data-dsh-session-radar] .sr-card:hover .sr-card-action,
-[data-dsh-session-radar] .sr-card-action:focus-visible {
+[data-dsh-session-radar] .sr-group:hover .sr-group-action,
+[data-dsh-session-radar] .sr-group:focus-within .sr-group-action,
+[data-dsh-session-radar] .sr-group[data-open] .sr-group-action {
   opacity: 1;
 }
-[data-dsh-session-radar] .sr-card-action:hover {
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent);
-  color: var(--dsw-alias-brand-primary);
+[data-dsh-session-radar] .sr-group-action:hover {
+  background: var(--dsw-alias-bg-layer-3);
+  color: var(--dsw-alias-label-primary);
 }
-[data-dsh-session-radar] .sr-card-action:focus-visible {
-  outline: 1px solid var(--dsw-alias-brand-primary);
+[data-dsh-session-radar] .sr-group-action:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--dsw-alias-brand-primary);
   outline-offset: -1px;
 }
-@media (hover: none) {
-  [data-dsh-session-radar] .sr-card-action {
-    opacity: 1;
-  }
-}
-[data-dsh-session-radar] .sr-card-head {
-  position: relative;
-  z-index: 1;
+
+/* -- drag ghost ------------------------------------------------------------ */
+/* The ghost is the thing that follows the pointer while a card is dragged. It
+   has to look like the card it stands for, otherwise a drag reads as "a small
+   icon is flying around" rather than "I am moving this group". */
+[data-dsh-session-radar] .sr-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 60;
   display: flex;
-  flex: 1 1 auto;
   align-items: center;
   gap: 8px;
-  min-width: 0;
-  padding: 10px 12px;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-[data-dsh-session-radar] .sr-card-head:hover {
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent);
-}
-[data-dsh-session-radar] .sr-card-head:focus-visible {
-  outline: 1px solid var(--dsw-alias-brand-primary);
-  outline-offset: -2px;
-}
-[data-dsh-session-radar] .sr-caret {
-  flex: none;
-  width: 10px;
-  font-size: 10px;
-  color: var(--dsw-alias-label-secondary);
-}
-[data-dsh-session-radar] .sr-card-title {
-  min-width: 0;
-  overflow: hidden;
+  min-width: 180px;
+  max-width: 320px;
+  height: 34px;
+  padding: 0 12px 0 10px;
+  box-sizing: border-box;
+  /* The ghost lives outside any card, so it cannot inherit the tone variable;
+     the brand colour is the honest fallback and reads as "this is in motion". */
+  border: 1px solid var(--dsw-alias-brand-primary);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.4),
+    0 8px 24px -8px rgba(0, 0, 0, 0.7);
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  font-size: 13px;
   font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  pointer-events: none;
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
 }
-[data-dsh-session-radar] .sr-card-meta {
+[data-dsh-session-radar] .sr-ghost-grip {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  letter-spacing: -1px;
+}
+[data-dsh-session-radar] .sr-ghost-title {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
-  font-size: 11px;
-  color: var(--dsw-alias-label-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-[data-dsh-session-radar] .sr-chips {
+
+/* -- counters -------------------------------------------------------------- */
+/* Hand-drawn counters instead of the official Tag: the tag pill is a rounded
+   badge, and four of them in a row read as a tag cloud. These are inline pairs
+   separated by a middot, in tabular figures, so the strip scans as data. */
+[data-dsh-session-radar] .sr-group-chips {
   display: flex;
   flex: none;
-  gap: 4px;
-  margin-left: auto;
-}
-[data-dsh-session-radar] .sr-chip {
-  padding: 1px 6px;
-  border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: 999px;
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--dsw-alias-label-secondary);
+  /* A hairline separates data from controls: everything left of it describes
+     the group, everything right of it acts on it. */
+  padding-right: 4px;
+  margin-right: 4px;
+  border-right: 1px solid var(--dsw-alias-border-l1);
+  align-items: center;
+  gap: 0;
+  font-size: var(--dsh-content-font-size-secondary, 11px);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-[data-dsh-session-radar] .sr-chip.is-running {
-  color: var(--dsw-alias-state-success-primary);
+[data-dsh-session-radar] .sr-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  padding: 0 7px;
+  border-left: 1px solid var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-tertiary);
+  line-height: 14px;
 }
-[data-dsh-session-radar] .sr-chip.is-failed {
-  color: var(--dsw-alias-state-error-primary);
+[data-dsh-session-radar] .sr-chip:first-child {
+  border-left: 0;
 }
-[data-dsh-session-radar] .sr-chip.is-pending {
-  color: var(--dsw-alias-state-warn-primary);
+[data-dsh-session-radar] .sr-chip-n {
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+}
+[data-dsh-session-radar] .sr-chip[data-tone="success"] .sr-chip-n { color: var(--dsw-alias-state-success-primary); }
+[data-dsh-session-radar] .sr-chip[data-tone="warning"] .sr-chip-n { color: var(--dsw-alias-state-warn-primary); }
+[data-dsh-session-radar] .sr-chip[data-tone="danger"] .sr-chip-n { color: var(--dsw-alias-state-error-primary); }
+
+/* -- body: the spring ------------------------------------------------------ */
+/* grid-template-rows 0fr -> 1fr lets the browser compute the open height from
+   the content itself. No measuring, no max-height guess, one layout pass. */
+/* One mechanism: the grid pair. It gives an exact, content-derived height and
+   settles on the true value, so nothing has to measure the DOM or guess a
+   max-height. A zero min-height on the body is what lets the track collapse
+   the way to zero underneath its own content. */
+[data-dsh-session-radar] .sr-group-shell {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 300ms cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+[data-dsh-session-radar] .sr-group[data-open] .sr-group-shell {
+  grid-template-rows: 1fr;
+}
+[data-dsh-session-radar] .sr-group-body {
+  min-height: 0;
+  overflow: hidden;
+}
+/* Rows fade and slide in staggered by index. Delayed only while opening: on
+   close the body collapses underneath them, so waiting would look like a hang. */
+[data-dsh-session-radar] .sr-group-shell .sr-row {
+  opacity: 0;
+  transform: translateY(-4px);
+  transition:
+    opacity 180ms ease,
+    transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition-delay: calc(var(--sr-row-i, 0) * 28ms);
+}
+[data-dsh-session-radar] .sr-group[data-open] .sr-group-shell .sr-row {
+  opacity: 1;
+  transform: none;
 }
 [data-dsh-session-radar] .sr-list {
   position: relative;
@@ -1843,70 +2158,27 @@ window.__ModuleLoader__.load({
   outline: 1px solid var(--dsw-alias-brand-primary);
   outline-offset: -2px;
 }
-[data-dsh-session-radar] .sr-dot {
-  position: relative;
+/* -- status glyphs --------------------------------------------------------- */
+/* One drawing per state, shared by the filter cards, the group headers and the
+   rows (and the sidebar entry). Stroke-only SVG on a 16-unit grid, so the marks
+   stay crisp at 12 and 14px and inherit their colour from the host theme. */
+[data-dsh-session-radar] .sr-ig {
   flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--dsw-alias-state-idle-primary);
+  display: block;
+  overflow: visible;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
-[data-dsh-session-radar] .sr-dot.is-running {
-  background: var(--dsw-alias-state-success-primary);
-  animation: dsh-session-radar-pulse 1.6s ease-in-out infinite;
+[data-dsh-session-radar] .sr-ig.is-running {
+  animation: dsh-session-radar-spin 2.4s linear infinite;
 }
-[data-dsh-session-radar] .sr-dot.is-subagent {
-  border: 2px solid var(--dsw-alias-state-success-primary);
-  background: transparent;
-  animation-duration: 2.4s;
-}
-[data-dsh-session-radar] .sr-dot.is-running::after {
-  content: '';
-  position: absolute;
-  inset: -3px;
-  border: 1px solid var(--dsw-alias-state-success-primary);
-  border-radius: 50%;
-  animation: dsh-session-radar-ring 1.8s ease-out infinite;
-}
-[data-dsh-session-radar] .sr-dot.is-pending {
-  background: var(--dsw-alias-state-warn-primary);
-}
-[data-dsh-session-radar] .sr-dot.is-pending::after {
-  content: '';
-  position: absolute;
-  inset: -3px;
-  border: 1px solid var(--dsw-alias-state-warn-primary);
-  border-radius: 50%;
-  animation: dsh-session-radar-ring 2.6s ease-out infinite;
-}
-@keyframes dsh-session-radar-ring {
-  0% {
-    opacity: 0.7;
-    transform: scale(0.6);
+@keyframes dsh-session-radar-spin {
+  from {
+    transform: rotate(0deg);
   }
-  100% {
-    opacity: 0;
-    transform: scale(1.6);
-  }
-}
-[data-dsh-session-radar] .sr-dot.is-done {
-  background: var(--dsw-alias-state-success-primary);
-}
-[data-dsh-session-radar] .sr-dot.is-failed {
-  background: var(--dsw-alias-state-error-primary);
-}
-[data-dsh-session-radar] .sr-dot.is-ended,
-[data-dsh-session-radar] .sr-dot.is-unknown {
-  background: var(--dsw-alias-state-idle-primary);
-}
-@keyframes dsh-session-radar-pulse {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.45;
-    transform: scale(0.8);
+  to {
+    transform: rotate(360deg);
   }
 }
 [data-dsh-session-radar] .sr-row-text {
@@ -2027,28 +2299,34 @@ window.__ModuleLoader__.load({
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  [data-dsh-session-radar] .sr-dot.is-running {
+  [data-dsh-session-radar] .sr-ig.is-running {
     animation: none;
   }
-  [data-dsh-session-radar] .sr-dot.is-subagent {
-  border: 2px solid var(--dsw-alias-state-success-primary);
-  background: transparent;
-  animation-duration: 2.4s;
-}
-[data-dsh-session-radar] .sr-dot.is-running::after {
+  /* The drag states keep their colour; only the movement goes. The drop target
+     still announces itself through the blue border, which needs no motion. */
+  [data-dsh-session-radar] .sr-group.is-settling {
     animation: none;
   }
-  [data-dsh-session-radar] .sr-dot.is-pending {
-    animation: none;
+  [data-dsh-session-radar] .sr-group.is-drop-target,
+  [data-dsh-session-radar] .sr-group.is-dragging {
+    transform: none;
   }
-  [data-dsh-session-radar] .sr-dot.is-pending::after {
-    animation: none;
-  }
-  [data-dsh-session-radar] .sr-waves {
-    animation: none;
+  /* The reorder still lands everywhere it should, it just teleports: without
+     the release transition the FLIP offset resolves on the next paint. */
+  [data-dsh-session-radar] .sr-group.is-releasing {
+    transition: none !important;
   }
   [data-dsh-session-radar] .sr-filter-art * {
     animation: none !important;
+  }
+  /* The card still opens and closes, it just gets there instantly. Removing the
+     transition is enough: the grid track and the row opacity follow the same
+     data-open attribute, so state stays correct with no motion. */
+  [data-dsh-session-radar] .sr-group,
+  [data-dsh-session-radar] .sr-group-shell,
+  [data-dsh-session-radar] .sr-group-chevron,
+  [data-dsh-session-radar] .sr-group-shell .sr-row {
+    transition: none;
   }
 }
 `
@@ -2126,8 +2404,8 @@ window.__ModuleLoader__.load({
     function moreGlyph() {
       return h('svg', {
         viewBox: '0 0 16 16',
-        width: 14,
-        height: 14,
+        width: 18,
+        height: 18,
         fill: 'currentColor',
         'aria-hidden': 'true',
         focusable: 'false',
@@ -2142,8 +2420,8 @@ window.__ModuleLoader__.load({
     function plusGlyph() {
       return h('svg', {
         viewBox: '0 0 16 16',
-        width: 13,
-        height: 13,
+        width: 17,
+        height: 17,
         fill: 'none',
         stroke: 'currentColor',
         strokeWidth: 1.6,
@@ -2175,6 +2453,28 @@ window.__ModuleLoader__.load({
     }
 
     /** The six-dot drag handle. */
+    /**
+     * One status glyph for every place the panel states a status: the sidebar
+     * entry, the filter cards, a group header and each session row. It is
+     * deliberately the same drawing everywhere so a colour alone never has to
+     * carry meaning. 14px is the group/filter size; rows pass 12.
+     * @param state - running, pending, failed, unread, done or unknown.
+     * @param size - edge length in pixels.
+     * @returns the glyph element, or null for an unknown state.
+     */
+    function glyphIcon(state, size) {
+      const edge = typeof size === 'number' ? size : 14
+      const inner = statusGlyph(state, prefersReducedMotion())
+      if (inner === null) return null
+      return h('svg', {
+        className: 'sr-ig is-' + state,
+        viewBox: '0 0 16 16',
+        width: edge,
+        height: edge,
+        'aria-hidden': 'true',
+      }, inner)
+    }
+
     function gripGlyph() {
       const dots = []
       for (const cx of [5.5, 10.5]) {
@@ -2192,35 +2492,11 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Decorative wave bed inside a live card. Purely visual: hidden from the
-     * accessibility tree, unclickable, and painted under the card's content.
-     * The viewBox spans two 1200-unit periods so a -50% translate scrolls
-     * seamlessly; the second half is an exact translation of the first.
-     * @returns the wave svg element.
-     */
-    function waveLayer() {
-      return h('svg', {
-        className: 'sr-waves',
-        viewBox: '0 0 2400 120',
-        preserveAspectRatio: 'none',
-        'aria-hidden': 'true',
-        focusable: 'false',
-      },
-        h('path', {
-          className: 'sr-wave sr-wave-back',
-          d: 'M0 72 C150 40 300 104 450 72 S750 40 900 72 S1050 104 1200 72 C1350 40 1500 104 1650 72 S1950 40 2100 72 S2250 104 2400 72 V120 H0 Z',
-        }),
-        h('path', {
-          className: 'sr-wave sr-wave-front',
-          d: 'M0 84 C150 52 300 116 450 84 S750 52 900 84 S1050 116 1200 84 C1350 52 1500 116 1650 84 S1950 52 2100 84 S2250 116 2400 84 V120 H0 Z',
-        }),
-      )
-    }
-
     /** Status colors shared by the sidebar glyphs. */
     const GLYPH_SUCCESS = 'var(--dsw-alias-state-success-primary)'
     const GLYPH_WARN = 'var(--dsw-alias-state-warn-primary)'
     const GLYPH_ERROR = 'var(--dsw-alias-state-error-primary)'
+    const GLYPH_MUTED = 'var(--dsw-alias-label-tertiary)'
 
     /**
      * A whole 16px glyph per menu status — never a badge stuck on a shared
@@ -2287,12 +2563,21 @@ window.__ModuleLoader__.load({
         glyph.push(h('path', {
           key: 'cross-b', d: 'M10.1 5.9 5.9 10.1', stroke: GLYPH_ERROR, strokeWidth: 1.7,
         }))
-      } else if (status === 'unread') {
+      } else if (status === 'unread' || status === 'done') {
         glyph.push(h('circle', {
           key: 'ring', cx: 8, cy: 8, r: 5.6, stroke: GLYPH_SUCCESS, strokeWidth: 1.5,
         }))
         glyph.push(h('path', {
           key: 'check', d: 'M5.6 8.2 7.4 10 10.4 6.4', stroke: GLYPH_SUCCESS, strokeWidth: 1.7,
+        }))
+      } else if (status === 'ended' || status === 'unknown') {
+        // A hollow ring with a dash: the session produced no outcome we can
+        // vouch for, so it gets a mark that claims nothing.
+        glyph.push(h('circle', {
+          key: 'ring', cx: 8, cy: 8, r: 5.6, stroke: GLYPH_MUTED, strokeWidth: 1.5,
+        }))
+        glyph.push(h('path', {
+          key: 'dash', d: 'M5.9 8h4.2', stroke: GLYPH_MUTED, strokeWidth: 1.6,
         }))
       } else {
         return null
@@ -2389,6 +2674,12 @@ window.__ModuleLoader__.load({
     const ART_SUCCESS = 'var(--dsw-alias-state-success-primary)'
     const ART_ERROR = 'var(--dsw-alias-state-error-primary)'
     const ART_WARN = 'var(--dsw-alias-state-warn-primary)'
+    // The literal the success token resolves to in this theme. Canvas needs a
+    // real colour, and this is what the token stands for if resolution fails.
+    const ART_SUCCESS_FALLBACK = 'rgb(34, 197, 94)'
+    // The far side of the figure. Canvas has no per-shape shading here, so the
+    // front/back split comes from a second, dimmer copy of the same hue.
+    const ART_SUCCESS_FAR = 'var(--dsw-alias-state-success-primary)'
 
     /** Ground line shared by every card vignette, tinted like the stage. */
     function artGround(tone) {
@@ -2461,6 +2752,591 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M58 9l4 4M62 9l-4 4' }),
         h('path', { d: 'M65 14l3 3M68 14l-3 3', opacity: 0.6 }),
       )
+    }
+
+
+    /* ---------------------------------------------------------------------
+     * The runner sprite.
+     *
+     * A group card whose sessions are still working paints a stick figure
+     * running left to right across the header, under the text. When the card
+     * is asking for confirmation the same figure stops dead, hands on knees,
+     * breathing hard and sweating. Decorative only: it carries a state the
+     * glyph and the chips already state, and it is there for the peripheral
+     * sense of "something is alive in this card", not for reading.
+     *
+     * One timer drives every canvas on the page. A per-card requestAnimationFrame
+     * loop would have meant one frame callback per working card, each with its
+     * own bookkeeping, and the cost would scale with how many projects the user
+     * happens to have busy. A single shared clock keeps that cost flat and makes
+     * "pause when the tab is hidden" a one-line rule instead of a per-canvas
+     * subscription. Three or four concurrent cards is the realistic ceiling
+     * here, so this is caution rather than a measured bottleneck.
+     * ------------------------------------------------------------------- */
+
+    // Every mounted runner canvas, plus the one frame callback that draws them.
+    const runnerCanvases = new Set()
+    let runnerFrame = 0
+    let runnerOrigin = 0
+    // True while the loop is parked because reduced motion is on.
+    let runnerPaused = false
+
+    // Seconds a figure takes to cross the card. Slow enough to stay peripheral;
+    // at this speed the figure reads as background motion rather than an alert.
+    const RUNNER_CROSS_SECONDS = 7.4
+    // The jog on and off the edges, so the figure never pops into existence at
+    // x=0 or vanishes against the right border.
+    const RUNNER_FADE = 0.16
+
+    /**
+     * Resolve a CSS colour, including a var() reference, to something canvas
+     * can actually paint with.
+     *
+     * Canvas parses strokeStyle as a colour value; it does not consult the
+     * cascade, so handing it "var(--x)" is silently ignored and the previous
+     * value stays. Reading the property through getComputedStyle is the only
+     * way to turn a theme token into a paint colour.
+     * @param value - a CSS colour or var() reference.
+     * @param fallback - literal colour to use when resolution fails.
+     * @returns the resolved colour, or the fallback.
+     */
+    // Memoised colour lookups. Keyed by the CSS value, so the theme token is
+    // resolved at most once per colour rather than once per frame.
+    const canvasColorCache = new Map()
+
+    function canvasColor(value, fallback) {
+      // Resolving a colour means touching the DOM, and that forces a style
+      // recalc. Doing it inside the draw ran it twice per frame and was the
+      // reason the animation stuttered. The theme does not change between
+      // frames, so the result is memoised for the life of the page.
+      const cached = canvasColorCache.get(value)
+      if (cached !== undefined) return cached
+      try {
+        if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
+          return fallback
+        }
+        const probe = document.createElement('span')
+        probe.style.color = value
+        probe.style.display = 'none'
+        document.body.appendChild(probe)
+        const resolved = getComputedStyle(probe).color
+        probe.remove()
+        // An unresolvable var() leaves the inherited colour behind, which is
+        // indistinguishable from success, so require something that parses.
+        if (typeof resolved === 'string' && resolved !== '' && resolved !== 'rgba(0, 0, 0, 0)') {
+          canvasColorCache.set(value, resolved)
+          return resolved
+        }
+        return fallback
+      } catch {
+        return fallback
+      }
+    }
+    /* ---------------------------------------------------------------------
+     * Pose model.
+     *
+     * The runner is built the way a rig is built: a skeleton of angles rather
+     * than a set of hand-placed coordinates, and a short list of key poses
+     * blended together. The earlier version drove every joint from a single
+     * sine wave, which is what made the motion feel wrong -- real running is
+     * not a smooth oscillation, it is four distinct poses (contact, float,
+     * contact, float) with the body lifting between them. Smoothstep between
+     * key poses reproduces that; a sine cannot.
+     * ------------------------------------------------------------------- */
+
+    // Angles are degrees away from straight down, so a limb angle reads as
+    // "how far forward this limb is" and poses stay legible without maths.
+    const RUNNER_LIMB = {
+      // Proportions in figure units, normalised so the torso is 1. Short arms
+      // on purpose: long arms on a compact body swing like oars and read as
+      // walking rather than running. Values are the reference rig scaled up
+      // so that at a 60px header the joints stay visibly separate.
+      arm: 19,
+      thigh: 12.5,
+      shin: 12.5,
+      torso: 19,
+      neck: 4.6,
+      headR: 3.9,
+    }
+
+    const RUNNER_POSE_KEYS = [
+      // Contact: right leg forward and planted, left leg trailing behind,
+      // arms opposed to the legs. This is the pose the stride starts on.
+      {
+        t: 0,
+        y: 0, lean: 12, head: -6,
+        armF: -50, armB: 50,
+        legF: [50, 15], legB: [-30, -55],
+      },
+      // Float: both feet off the ground, body at its highest, arms passing
+      // straight down. Without this frame the figure never leaves the floor
+      // and the run turns into a shuffle.
+      {
+        t: 0.175,
+        y: -2.6, lean: 10, head: -4,
+        armF: 0, armB: 0,
+        legF: [20, -10], legB: [-10, -40],
+      },
+      // Contact, mirrored: the other leg leads and the arms have swapped.
+      {
+        t: 0.35,
+        y: 0, lean: 12, head: -6,
+        armF: 50, armB: -50,
+        legF: [-30, -55], legB: [50, 15],
+      },
+      // Float, mirrored.
+      {
+        t: 0.525,
+        y: -2.6, lean: 10, head: -4,
+        armF: 0, armB: 0,
+        legF: [-10, -40], legB: [20, -10],
+      },
+      // Loop back to the first pose.
+      {
+        t: 0.7,
+        y: 0, lean: 12, head: -6,
+        armF: -50, armB: 50,
+        legF: [50, 15], legB: [-30, -55],
+      },
+    ]
+
+    // Seconds for one full stride (both legs), matching the key list above.
+    const RUNNER_CYCLE_SECONDS = 0.7
+
+    const runnerLerp = (a, b, u) => a + (b - a) * u
+
+    /** Blend two key poses. `u` is already eased. */
+    function blendRunnerPose(a, b, u) {
+      return {
+        y: runnerLerp(a.y, b.y, u),
+        lean: runnerLerp(a.lean, b.lean, u),
+        head: runnerLerp(a.head, b.head, u),
+        armF: runnerLerp(a.armF, b.armF, u),
+        armB: runnerLerp(a.armB, b.armB, u),
+        legF: [runnerLerp(a.legF[0], b.legF[0], u), runnerLerp(a.legF[1], b.legF[1], u)],
+        legB: [runnerLerp(a.legB[0], b.legB[0], u), runnerLerp(a.legB[1], b.legB[1], u)],
+      }
+    }
+
+    /**
+     * Sample the run cycle at one instant.
+     * @param seconds - elapsed seconds; any value, wrapped internally.
+     * @returns the blended pose.
+     */
+    function sampleRunnerPose(seconds) {
+      const keys = RUNNER_POSE_KEYS
+      const cycle = ((seconds % RUNNER_CYCLE_SECONDS) + RUNNER_CYCLE_SECONDS) % RUNNER_CYCLE_SECONDS
+      const t = cycle / RUNNER_CYCLE_SECONDS * 0.7
+      let i = 0
+      while (i < keys.length - 2 && keys[i + 1].t <= t) i += 1
+      const k0 = keys[i]
+      const k1 = keys[i + 1]
+      let u = (t - k0.t) / (k1.t - k0.t)
+      u = u < 0 ? 0 : u > 1 ? 1 : u
+      // Smoothstep: ease in and out of every key pose, so the contact frames
+      // snap and the float frames drift, which is what weight looks like.
+      u = u * u * (3 - 2 * u)
+      return blendRunnerPose(k0, k1, u)
+    }
+
+    /**
+     * The gasping pose, held still.
+     *
+     * Same skeleton as the run, so the two states read as one character: the
+     * spine folds forward, the arms take the weight on the knees, and the head
+     * hangs. `breath` lifts the shoulders on a slow cycle.
+     */
+    // Seconds for one full breath. Slow on purpose: a bent-over figure that
+    // bobs quickly reads as panicking, and at this size the whole gesture has
+    // to be legible in a glance.
+    const RUNNER_BREATH_SECONDS = 2.4
+
+    // Exhaled, halfway, inhaled, halfway. The lean opens slightly as the
+    // chest fills, which is the only motion besides the arms and sweat.
+    const RUNNER_BREATH_KEYS = [
+      { t: 0.0, lean: 54, head: 30 },
+      { t: 0.6, lean: 50, head: 25 },
+      { t: 1.2, lean: 46, head: 20 },
+      { t: 1.8, lean: 50, head: 25 },
+      { t: 2.4, lean: 54, head: 30 },
+    ]
+
+/** Sample the breath cycle. Smoothstep between keys, like the run. */
+    function sampleBreath(seconds) {
+      const keys = RUNNER_BREATH_KEYS
+      const t = ((seconds % RUNNER_BREATH_SECONDS) + RUNNER_BREATH_SECONDS) % RUNNER_BREATH_SECONDS
+      let i = 0
+      while (i < keys.length - 2 && keys[i + 1].t <= t) i += 1
+      const k0 = keys[i]
+      const k1 = keys[i + 1]
+      let u = (t - k0.t) / (k1.t - k0.t)
+      u = u < 0 ? 0 : u > 1 ? 1 : u
+      u = u * u * (3 - 2 * u)
+      return { lean: runnerLerp(k0.lean, k1.lean, u), head: runnerLerp(k0.head, k1.head, u) }
+    }
+
+    /**
+     * The gasping pose.
+     *
+     * Leg angles are deliberately mismatched: the front leg reaches further
+     * forward and its knee bends back, the back leg sits lower and folds
+     * harder. A rig with two identical legs looks flat no matter how the arms
+     * are drawn, because both knees land on the same horizontal line.
+     *
+     * @returns the pose plus the angles the arms need to reach the knees.
+     */
+    function gaspRunnerPose(seconds) {
+      const breath = sampleBreath(seconds)
+      return {
+        y: 0,
+        lean: breath.lean,
+        head: breath.head,
+        // Handed to the draw as raw knee angles: the arm is aimed along
+        // shoulder->knee so the hand lands on the joint rather than near it.
+        legF: [45, -30],
+        legB: [18, -48],
+      }
+    }
+
+    /**
+     * Draw one frame of a runner canvas.
+     * @param ctx - the canvas 2d context, already scaled to CSS pixels.
+     * @param w - CSS width.
+     * @param h - CSS height.
+     * @param phase - 0..1 position across the card.
+     * @param mode - `run` or `gasp`.
+     * @param time - seconds, for the pose cycle and the sweat drops.
+     */
+    function drawRunnerFigure(ctx, w, h, phase, mode, time) {
+      // Sized off the header, not the card width: a 1600px wide card must not
+      // get a giant. 60px header -> a figure roughly 34px tall.
+      const scale = Math.max(0.6, Math.min(1.35, h / 60))
+      const figureW = 30 * scale
+      // Slide across the full width plus the body, so the whole silhouette
+      // clears both edges instead of half emerging from one.
+      const x = -figureW + phase * (w + figureW * 2)
+
+      const ink = canvasColor(ART_SUCCESS, ART_SUCCESS_FALLBACK)
+      // The far side of the body is drawn dimmer. Two limbs at one opacity and
+      // one width read as a flat tangle; the value split is what gives the
+      // figure a front and a back without any shading.
+      const farInk = canvasColor(ART_SUCCESS_FAR, ART_SUCCESS_FALLBACK)
+      // Very low alpha: this sits behind a title, chips and buttons. Alpha
+      // rather than a dimmer token, so it composites over any card background.
+      const baseAlpha = mode === 'gasp' ? 0.14 : 0.11
+
+      const pose = mode === 'gasp' ? gaspRunnerPose(time) : sampleRunnerPose(time)
+      // Motion needs something to move against. On a flat card a figure
+      // sliding sideways has no frame of reference, which reads as stutter
+      // even at a full frame rate. A ground line with ticks scrolling
+      // backwards at the stride rate supplies one for a few stroke calls.
+      const groundY = h - 1.5 * scale
+      const tickSpacing = 13
+      // Scroll distance tracks the figure so the ground appears to pass
+      // beneath it rather than moving independently.
+      const scroll = mode === 'gasp' ? 0 : time * (w + figureW * 2) / RUNNER_CROSS_SECONDS
+
+      // Angles are measured from straight down, which is why `down` and `up`
+      // exist: a limb at 0 points at the floor, at 90 points horizontally.
+      const RAD = Math.PI / 180
+      const down = a => [Math.sin(a * RAD), Math.cos(a * RAD)]
+      const up = a => [Math.sin(a * RAD), -Math.cos(a * RAD)]
+
+      // Origin at the hip, with the float lift folded in.
+      const hipX = x
+      // The rig reaches about 24 points below the hip at full extension, so
+      // the hip sits far enough off the floor that no stride frame is clipped.
+      const hipY = h - 26 * scale + pose.y * scale
+
+      const td = up(pose.lean)
+      const neckX = hipX + td[0] * RUNNER_LIMB.torso * scale
+      const neckY = hipY + td[1] * RUNNER_LIMB.torso * scale
+      // The arms hang from a shoulder a fifth of the way down the spine, not
+      // from the neck. Drawing them from the neck is what made the earlier
+      // poses read as a scarecrow: the arms left the body at head height.
+      const shoulderX = neckX + (hipX - neckX) * 0.2
+      const shoulderY = neckY + (hipY - neckY) * 0.2
+      const hd = up(pose.lean + pose.head)
+      const headX = neckX + hd[0] * RUNNER_LIMB.neck * scale
+      const headY = neckY + hd[1] * RUNNER_LIMB.neck * scale
+
+      /** Two-segment limb: hip/shoulder -> joint -> end. */
+      const limb = (ox, oy, angles) => {
+        const d1 = down(angles[0])
+        const midX = ox + d1[0] * RUNNER_LIMB.thigh * scale
+        const midY = oy + d1[1] * RUNNER_LIMB.thigh * scale
+        const d2 = down(angles[1])
+        return {
+          midX,
+          midY,
+          endX: midX + d2[0] * RUNNER_LIMB.shin * scale,
+          endY: midY + d2[1] * RUNNER_LIMB.shin * scale,
+        }
+      }
+
+      /** Single-segment arm, hanging from the shoulder at a given angle. */
+      const arm = (angle) => {
+        const d = down(angle)
+        return {
+          x: shoulderX + d[0] * RUNNER_LIMB.arm * scale,
+          y: shoulderY + d[1] * RUNNER_LIMB.arm * scale,
+        }
+      }
+
+      /**
+       * Arm aimed at a joint, for hands-on-knees.
+       *
+       * The angle is solved from the shoulder-to-knee vector, so the hand
+       * lands on the knee at every frame instead of approximately. A fixed
+       * angle was only ever right for one breath position and drifted off the
+       * knee as the pose moved.
+       */
+      const armTo = (targetX, targetY) => {
+        const dx = targetX - shoulderX
+        const dy = targetY - shoulderY
+        const len = Math.hypot(dx, dy) || 1
+        // Land the hand on the joint: clip the shoulder->knee distance to the
+        // arm length so a short arm stops short rather than overshooting.
+        const reach = Math.min(len, RUNNER_LIMB.arm * scale)
+        return { x: shoulderX + (dx / len) * reach, y: shoulderY + (dy / len) * reach }
+      }
+
+      const line = (ax, ay, bx, by, colour, width, alpha) => {
+        ctx.globalAlpha = alpha
+        ctx.strokeStyle = colour
+        ctx.lineWidth = width * scale
+        ctx.beginPath()
+        ctx.moveTo(ax, ay)
+        ctx.lineTo(bx, by)
+        ctx.stroke()
+      }
+
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+
+      // Ground: one faint baseline plus ticks that scroll with the run. Kept
+      // to the same success tone so it belongs to the figure rather than to
+      // the card chrome.
+      ctx.globalAlpha = baseAlpha * 0.5
+      ctx.strokeStyle = farInk
+      ctx.lineWidth = 1 * scale
+      ctx.beginPath()
+      ctx.moveTo(0, groundY)
+      ctx.lineTo(w, groundY)
+      ctx.stroke()
+      if (mode !== 'gasp') {
+        const offset = ((scroll % tickSpacing) + tickSpacing) % tickSpacing
+        ctx.globalAlpha = baseAlpha * 0.38
+        ctx.beginPath()
+        for (let tx = -tickSpacing + offset; tx < w; tx += tickSpacing) {
+          ctx.moveTo(tx, groundY - 2.2 * scale)
+          ctx.lineTo(tx + tickSpacing * 0.42, groundY - 2.2 * scale)
+        }
+        ctx.stroke()
+      }
+
+      const legF = limb(hipX, hipY, pose.legF)
+      const legB = limb(hipX, hipY, pose.legB)
+      // Running swings the arms; gasping plants the hands on the knees.
+      const armFEnd = mode === 'gasp' ? armTo(legF.midX, legF.midY) : arm(pose.armF)
+      const armBEnd = mode === 'gasp' ? armTo(legB.midX, legB.midY) : arm(pose.armB)
+
+      // Far limbs first, thinner and dimmer, so the near ones read as in front.
+      const farW = 1.5
+      line(hipX, hipY, legB.midX, legB.midY, farInk, farW, baseAlpha * 0.78)
+      line(legB.midX, legB.midY, legB.endX, legB.endY, farInk, farW, baseAlpha * 0.78)
+      line(shoulderX, shoulderY, armBEnd.x, armBEnd.y, farInk, farW, baseAlpha * 0.78)
+
+      // Torso: the heaviest line, which is what holds the figure together.
+      line(hipX, hipY, neckX, neckY, ink, 2.6, baseAlpha * 1.35)
+
+      // Near leg.
+      line(hipX, hipY, legF.midX, legF.midY, ink, 2.1, baseAlpha)
+      line(legF.midX, legF.midY, legF.endX, legF.endY, ink, 2.1, baseAlpha)
+
+      // Head.
+      ctx.globalAlpha = baseAlpha * 1.25
+      ctx.fillStyle = ink
+      ctx.beginPath()
+      ctx.arc(headX, headY, RUNNER_LIMB.headR * scale, 0, Math.PI * 2)
+      ctx.fill()
+
+      // Near arm.
+      line(shoulderX, shoulderY, armFEnd.x, armFEnd.y, ink, 2.1, baseAlpha)
+
+      // Sweat only when out of breath: two drops leaving the head, falling and
+      // fading. At this alpha they register as effort, not as a particle show.
+      if (mode === 'gasp') {
+        for (let i = 0; i < 2; i += 1) {
+          const drip = ((time * 0.55 + i * 0.5) % 1)
+          const dropX = headX + (i === 0 ? -4.5 : 5) * scale
+          const dropY = headY + (2.4 + drip * 9) * scale
+          ctx.globalAlpha = baseAlpha * (1 - drip)
+          ctx.fillStyle = ink
+          ctx.beginPath()
+          ctx.arc(dropX, dropY, 1.3 * scale, 0, Math.PI * 2)
+          ctx.fill()
+        }
+      }
+
+      ctx.globalAlpha = 1
+    }
+
+    /**
+     * Where the figure is and how solid it is, for one instant.
+     *
+     * A running figure sweeps 0..1 across the card and fades in and out at
+     * the two edges, so it never pops into existence against a border. A
+     * gasping figure is not travelling at all: it stands where it stopped,
+     * fully solid, which is also why the two states read as one actor.
+     * @param seconds - elapsed seconds on the shared clock.
+     * @param mode - `run` or `gasp`.
+     * @returns phase in 0..1 and an opacity multiplier in 0..1.
+     */
+    function runnerPose(seconds, mode) {
+      if (mode === 'gasp') return { phase: 0.5, fade: 1 }
+      const raw = (seconds % RUNNER_CROSS_SECONDS) / RUNNER_CROSS_SECONDS
+      // Clamp: a negative or over-1 phase would draw off-canvas.
+      const phase = Math.min(1, Math.max(0, raw))
+      const fade = Math.min(1, Math.min(raw, 1 - raw) / RUNNER_FADE)
+      return { phase, fade: Math.max(0, fade) }
+    }
+    /**
+     * Draw every registered runner canvas.
+     * @param now - wall-clock milliseconds from the shared clock.
+     * @param still - optional fixed seconds value, for the reduced-motion
+     *   frame. It skips the clock entirely, because a timestamp would be
+     *   consumed by the runnerOrigin initialiser and collapse to zero.
+     */
+    function drawRunnerFrame(now, still) {
+      if (runnerOrigin === 0) runnerOrigin = now
+      const seconds = typeof still === 'number' ? still : (now - runnerOrigin) / 1000
+      runnerCanvases.forEach(entry => {
+        const { canvas, mode } = entry
+        const ctx = entry.ctx
+        if (ctx === null) return
+        const dpr = entry.dpr
+        const w = entry.w
+        const h = entry.h
+        ctx.setTransform(1, 0, 0, 1, 0, 0)
+        ctx.clearRect(0, 0, canvas.width, canvas.height)
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+        const { phase, fade } = runnerPose(seconds, mode)
+        ctx.globalAlpha = Math.max(0, fade)
+        drawRunnerFigure(ctx, w, h, phase, mode, seconds)
+        ctx.globalAlpha = 1
+      })
+    }
+
+    function pumpRunner() {
+      runnerFrame = 0
+      if (runnerCanvases.size === 0) return
+      // Reduced motion cannot be expressed as a CSS query here, because the
+      // motion comes from requestAnimationFrame rather than a transition.
+      // Draw one still frame and stop: the figure still marks a live card, but
+      // nothing on screen moves. This mirrors what startFightScene does.
+      if (prefersReducedMotion()) {
+        drawRunnerFrame(0, RUNNER_CROSS_SECONDS / 2)
+        // The loop ends here, so record why: a later preference change must
+        // be able to start it again, or the figure stays frozen for the rest
+        // of the session after one reduced-motion visit.
+        runnerPaused = true
+        return
+      }
+      runnerPaused = false
+      // A hidden tab keeps firing rAF in some browsers; skip the draw and let
+      // the next visible frame resume. The loop stays alive so returning to the
+      // tab does not need a remount.
+      if (typeof document !== 'undefined' && document.hidden !== true) {
+        drawRunnerFrame(performance.now())
+      }
+      runnerFrame = requestAnimationFrame(pumpRunner)
+    }
+
+    /** Restart the loop when reduced motion is turned back off. */
+    function resumeRunnerIfPaused() {
+      if (!runnerPaused || runnerCanvases.size === 0) return
+      if (prefersReducedMotion()) return
+      runnerPaused = false
+      if (runnerFrame === 0) runnerFrame = requestAnimationFrame(pumpRunner)
+    }
+
+    function addRunnerCanvas(entry) {
+      runnerCanvases.add(entry)
+      if (runnerPaused && !prefersReducedMotion()) runnerPaused = false
+      if (runnerFrame === 0 && !runnerPaused) runnerFrame = requestAnimationFrame(pumpRunner)
+      let media = null
+      try {
+        if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+          media = window.matchMedia('(prefers-reduced-motion: reduce)')
+          if (typeof media.addEventListener === 'function') {
+            media.addEventListener('change', resumeRunnerIfPaused)
+          }
+        }
+      } catch {
+        media = null
+      }
+      return () => {
+        runnerCanvases.delete(entry)
+        try {
+          if (media !== null && typeof media.removeEventListener === 'function') {
+            media.removeEventListener('change', resumeRunnerIfPaused)
+          }
+        } catch {
+          // A disposed query rejects the removal; nothing to do.
+        }
+        if (runnerCanvases.size === 0 && runnerFrame !== 0) {
+          cancelAnimationFrame(runnerFrame)
+          runnerFrame = 0
+          runnerOrigin = 0
+          runnerPaused = false
+        }
+      }
+    }
+
+    /**
+     * The per-card background runner. Mounted only for live cards, sized to the
+     * header it sits behind, and removed as soon as the card is no longer live.
+     * @param mode - `run` while working, `gasp` while waiting on the user.
+     */
+    function RunnerCanvas({ mode }) {
+      const ref = React.useRef(null)
+      React.useEffect(() => {
+        const canvas = ref.current
+        if (canvas === null) return undefined
+        const entry = { canvas, ctx: null, dpr: 1, w: 0, h: 0, mode }
+        const resize = () => {
+          const rect = canvas.getBoundingClientRect()
+          const dpr = window.devicePixelRatio || 1
+          // A zero-width canvas would throw on setTransform maths later; the
+          // header always has width but a hidden tab can report 0.
+          const w = Math.max(1, Math.round(rect.width))
+          const h = Math.max(1, Math.round(rect.height))
+          if (w === entry.w && h === entry.h && dpr === entry.dpr) return
+          entry.w = w
+          entry.h = h
+          entry.dpr = dpr
+          canvas.width = Math.round(w * dpr)
+          canvas.height = Math.round(h * dpr)
+          entry.ctx = canvas.getContext('2d')
+        }
+        resize()
+        const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null
+        if (observer !== null) observer.observe(canvas)
+        else window.addEventListener('resize', resize)
+        const remove = addRunnerCanvas(entry)
+        return () => {
+          remove()
+          if (observer !== null) observer.disconnect()
+          else window.removeEventListener('resize', resize)
+        }
+      }, [mode])
+      return h('canvas', {
+        ref,
+        className: 'sr-group-runner',
+        'data-sr-runner': mode,
+        'aria-hidden': 'true',
+      })
     }
 
     /**
@@ -2926,11 +3802,89 @@ window.__ModuleLoader__.load({
         React.useEffect(() => { setExpanded({}) }, [filter])
         const [dragging, setDragging] = React.useState(null)
         const [dropTarget, setDropTarget] = React.useState(null)
+        // The ghost is a hand-rolled clone of the grabbed card: HTML5 drag
+        // images cannot tilt, follow with lag, or animate out, and their look
+        // is owned by the browser. Keeping our own layer means the lift reads
+        // the same in every engine. `null` while no drag is in flight.
+        const [ghost, setGhost] = React.useState(null)
+        const [settling, setSettling] = React.useState(null)
+        const ghostTimer = React.useRef(null)
+        // Live geometry for the reorder preview. Cards are not a uniform height:
+        // an expanded group is hundreds of pixels tall, a collapsed one is ~62.
+        // Shifting by "slots times a constant stride" therefore drifts the moment
+        // a tall card sits between the source and the target, so the offsets are
+        // measured once when the drag starts and reused for every frame of it.
+        // transform does not change layout, so that one reading stays valid.
+        const listRef = React.useRef(null)
+        // Positions captured at the instant of the drop, keyed by group id. The
+        // list is re-ordered immediately afterwards; once React has painted the
+        // new sequence, each card is offset back to where it used to be and then
+        // released, so it slides from its old slot into its new one. This is the
+        // FLIP trick: one coordinate system the whole way, which is what stops
+        // the double-snap that a pre-computed offset suffered from.
+        const flipFrom = React.useRef(null)
+        const [flip, setFlip] = React.useState(null)
+        const [releasing, setReleasing] = React.useState(false)
         const now = Date.now()
+
+        // `dragover` fires continuously while a drag is in flight, and it is the
+        // only event that reports coordinates reliably in every browser during
+        // HTML5 drag (drag events on the source stop once the drag starts).
+        // Following it keeps the ghost glued to the cursor without a rAF loop.
+        // FLIP release. `flipFrom` is filled at drop time with the pre-drop
+        // position of every card; by the time this effect runs React has already
+        // put each card in its new slot, so the difference between the two is
+        // exactly how far each one has to travel backwards before it is let go.
+        React.useLayoutEffect(() => {
+          const from = flipFrom.current
+          if (from === null) return
+          const list = listRef.current
+          if (list === null) {
+            flipFrom.current = null
+            return
+          }
+          const deltas = {}
+          let any = false
+          for (const card of list.querySelectorAll('.sr-group')) {
+            const id = card.getAttribute('data-sr-group')
+            const before = from.get(id)
+            if (before === undefined) continue
+            const d = before - card.getBoundingClientRect().top
+            if (Math.abs(d) < 0.5) continue
+            deltas[id] = d
+            any = true
+          }
+          flipFrom.current = null
+          if (!any) return
+          // Park the cards where they used to be (no transition yet), then
+          // release on the next frame so the browser has a start position to
+          // interpolate from. Without the second frame the change is collapsed
+          // into one style recalculation and nothing animates.
+          setFlip(deltas)
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              setReleasing(true)
+              setFlip(null)
+              setTimeout(() => setReleasing(false), 300)
+            })
+          })
+        }, [model.groups])
+
+        const ghostActive = ghost !== null
+        React.useEffect(() => {
+          if (!ghostActive) return undefined
+          const follow = event => {
+            setGhost(current => current === null
+              ? null
+              : { ...current, x: event.clientX, y: event.clientY - current.offsetY })
+          }
+          document.addEventListener('dragover', follow, true)
+          return () => document.removeEventListener('dragover', follow, true)
+        }, [ghostActive])
 
         const openRow = row => {
           try {
-            store.markRead([{ id: row.id, at: row.updatedAt }])
+            store.markRead([{ id: row.id, at: readMarkFor(row, read.outcomes) }])
             ctx.uiWorkspace.openSession(row.id)
           } catch (error) {
             console.warn('[session-radar] failed to open session', row.id, error)
@@ -2939,7 +3893,7 @@ window.__ModuleLoader__.load({
 
         const markRead = row => {
           try {
-            store.markRead([{ id: row.id, at: row.updatedAt }])
+            store.markRead([{ id: row.id, at: readMarkFor(row, read.outcomes) }])
           } catch (error) {
             console.warn('[session-radar] failed to mark session read', row.id, error)
           }
@@ -2975,8 +3929,8 @@ window.__ModuleLoader__.load({
           for (const group of model.groups) {
             for (const row of group.sessions) {
               const subagentCount = runningSubagentCount(list, row.id, statusMap)
-              if (isUnreadRow(row, read, statusMap, subagentCount)) {
-                entries.push({ id: row.id, at: row.updatedAt })
+              if (isUnreadRow(row, read, statusMap, subagentCount, read.outcomes)) {
+                entries.push({ id: row.id, at: readMarkFor(row, read.outcomes) })
               }
             }
           }
@@ -3023,10 +3977,10 @@ window.__ModuleLoader__.load({
           })
         }
 
-        const renderRow = row => {
+        const renderRow = (row, rowIndex) => {
           const subagentCount = runningSubagentCount(list, row.id, statusMap)
           const status = statusOf(row, read.outcomes, statusMap, subagentCount)
-          const unread = isUnreadRow(row, read, statusMap, subagentCount)
+          const unread = isUnreadRow(row, read, statusMap, subagentCount, read.outcomes)
           const isPinned = pinnedIds.has(row.id)
           const running = status === 'running'
           const pending = status === 'pending'
@@ -3040,9 +3994,6 @@ window.__ModuleLoader__.load({
           // status.subagent already says "Subagent running"; the dot uses the
           // same hollow green ring as the shell for this separate state.
           const statusLabel = t('status.' + status)
-          const dotClass = subagent
-            ? ['sr-dot', 'is-running', 'is-subagent']
-            : ['sr-dot', 'is-' + status]
           const meta = h('span', { className: 'sr-row-meta' },
             h('span', { className: 'sr-row-status is-' + status }, statusLabel),
             folder === '' ? null : h('span', { className: 'sr-row-folder' }, ' · ' + folder),
@@ -3052,6 +4003,10 @@ window.__ModuleLoader__.load({
           return h('div', {
             className: rowClass.join(' '),
             key: row.id,
+            // Feeds the open animation: each row's delay is its own index times
+            // a fixed step, so a twelve-session card unfolds as a sweep rather
+            // than popping in as one block.
+            style: { '--sr-row-i': String(rowIndex) },
             onContextMenu: event => openRowMenu(event, row, false),
           },
             h('button', {
@@ -3061,10 +4016,10 @@ window.__ModuleLoader__.load({
               title: titleOf(row),
               onClick: () => openRow(row),
             },
-              h('span', {
-                className: dotClass.join(' '),
-                'aria-hidden': 'true',
-              }),
+              // The same drawing as the group header and the sidebar entry,
+              // one size down. A subagent run shares the running glyph: the
+              // status word underneath already says which of the two it is.
+              glyphIcon(subagent ? 'running' : status, 12),
               h('span', { className: 'sr-row-text' },
                 h('span', { className: 'sr-row-titleline' },
                   isPinned
@@ -3108,8 +4063,22 @@ window.__ModuleLoader__.load({
           )
         }
 
-        const renderGroup = group => {
+        // The dragged card's index, used to turn a drop position into a signed
+        // slot count for every other card. Cheap: one indexOf per render, and
+        // only while a drag is actually in flight.
+        const draggingIndex = dragging === null
+          ? -1
+          : model.groups.findIndex(item => item.id === dragging)
+
+        const renderGroup = (group, groupIndex) => {
           const open = expanded[group.id] !== undefined ? expanded[group.id] : group.defaultOpen
+          // Derived once per card: the whole-glyph tone rule, and the stagger
+          // index the style layer feeds to each session row.
+          const tone = group.counts.pending > 0
+            ? 'pending'
+            : (group.counts.failed > 0 ? 'failed' : (group.counts.running + group.counts.subagents > 0 ? 'running' : 'idle'))
+          const openIndex = groupIndex
+          const onToggle = () => setExpanded(previous => ({ ...previous, [group.id]: !open }))
           const title = group.id === UNGROUPED_ID
             ? t('group.ungrouped')
             : (group.title || baseName(group.path) || group.id)
@@ -3144,7 +4113,11 @@ window.__ModuleLoader__.load({
           const createSessionIn = event => {
             event.preventDefault()
             event.stopPropagation()
-            setExpanded(previous => ({ ...previous, [group.id]: true }))
+            // Create, and nothing else. This used to also force the card open,
+            // which meant a click on the + reached two different pieces of
+            // state: a button that starts a session should not silently decide
+            // whether the list is expanded, and doing both made the fold look
+            // like it had reacted to the wrong click.
             const ui = ctx.uiWorkspace
             if (!ui || typeof ui.startSession !== 'function') return
             try {
@@ -3160,26 +4133,95 @@ window.__ModuleLoader__.load({
           // An unread failure is the loudest state: red thin border wins over
           // any thickening that running/pending/subagents/unread would ask for.
           const alert = group.counts.unreadFailed > 0
-          const thick = !alert && (running || pending || subagents || group.counts.unread > 0)
-          const cardClass = ['sr-card']
-          if (live) cardClass.push('is-live')
+          const cardClass = ['sr-group']
           if (alert) cardClass.push('is-alert')
-          else if (thick) cardClass.push('is-thick')
           if (dragging === group.id) cardClass.push('is-dragging')
+          // Nothing moves while the pointer is down. The old build previewed the
+          // reorder live, which meant the list rearranged itself under a hand
+          // that had not let go -- it read as the plugin acting before it had
+          // been told to. Dragging now only paints the landing seam; movement
+          // happens once, after the drop, from the FLIP offset.
+          const delta = flip === null ? 0 : (flip[group.id] || 0)
           if (dropTarget === group.id) cardClass.push('is-drop-target')
+          if (settling === group.id) cardClass.push('is-settling')
+          if (releasing) cardClass.push('is-releasing')
+          // The whole-glyph rule from the status cards, carried over verbatim:
+          // a group wears exactly one state, picked by the same priority the
+          // sidebar entry uses (pending > running/subagent > unread failure >
+          // unread). The glyph is our own, not the shell's StateDot: the same
+          // drawings the sidebar entry uses, so a group and the entry above it
+          // speak one visual language instead of two.
+          const glyphState = pending
+            ? 'pending'
+            : (running || subagents ? 'running' : (alert ? 'failed' : (group.counts.unread > 0 ? 'unread' : null)))
+          const glyph = glyphIcon(glyphState, 14)
+          // Was: the official Tag owned the counter pill, whose tones mapped
+          // the four states the radar reports, so the local chip styling (and
+          // its four colour overrides) is gone. `quiet` is the unread counter,
+          // which must stay visually behind the actionable states.
+          // A counter pair: the label is quiet, the number carries the tone.
+          // Tabular figures line the numbers up down the whole list.
+          const chip = (tone, key, label, count) => h('span', {
+            className: 'sr-chip',
+            'data-tone': tone,
+            key,
+          },
+            h('span', { className: 'sr-chip-n' }, String(count)),
+            h('span', { className: 'sr-chip-l' }, label),
+          )
+          const chipStrip = group.counts.total === 0
+            ? null
+            : h('span', { className: 'sr-group-chips' },
+              // Plain number-over-label pairs instead of the official Tag. A Tag
+              // is a rounded badge; four in a row read as a tag cloud and the
+              // counts lose their column alignment. These read as data.
+              group.counts.running > 0
+                ? chip('success', 'running', t('summary.running'), group.counts.running)
+                : null,
+              group.counts.pending > 0
+                ? chip('warning', 'pending', t('summary.pending'), group.counts.pending)
+                : null,
+              group.counts.failed > 0
+                ? chip('danger', 'failed', t('summary.failed'), group.counts.failed)
+                : null,
+              group.counts.unread > 0
+                ? chip('quiet', 'unread', t('summary.unread'), group.counts.unread)
+                : null,
+            )
           return h('section', {
             className: cardClass.join(' '),
-            // Both states are "live"; running owns the border when mixed.
-            'data-tone': running ? 'running' : (pending ? 'pending' : (subagents ? 'subagent' : undefined)),
+            // The tone drives the left rail and the open-state wash. It is the
+            // most urgent state in the group, not the most numerous one.
+            'data-tone': tone,
+            // This attribute is the single source of truth for both states:
+            // every open/closed rule in the stylesheet hangs off it, so a
+            // click that flips `expanded` has to reach the DOM through here.
+            'data-open': open ? '' : undefined,
+            'aria-expanded': open ? 'true' : 'false',
+            // A card only reads the shift while a drag is live. Writing the
+            // variable unconditionally would leave a stale offset behind after
+            // a drop, so it is emitted as 0 and the transition carries it home.
+            style: delta === 0 ? undefined : { '--sr-flip': delta + 'px' },
             key: group.id,
             'data-sr-group': group.id,
             onDragOver: event => {
               if (dragging === null || dragging === group.id) return
               event.preventDefault()
               if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-              setDropTarget(group.id)
+              // The card under the pointer is the whole verdict. Splitting it in
+              // halves made the same gesture produce two different orders
+              // depending on a few pixels of cursor height, which is precisely
+              // the kind of detail a person cannot see and should not have to
+              // aim for: land on a card, take that card's slot.
+              setDropTarget(current => (current === group.id ? current : group.id))
             },
-            onDragLeave: () => {
+            onDragLeave: event => {
+              // Dragleave also fires when the pointer crosses into a child, so
+              // only clear when it truly left the card's box.
+              const next = event.relatedTarget
+              if (next !== null && next !== undefined
+                && typeof event.currentTarget.contains === 'function'
+                && event.currentTarget.contains(next)) return
               if (dropTarget === group.id) setDropTarget(null)
             },
             onDrop: event => {
@@ -3187,77 +4229,145 @@ window.__ModuleLoader__.load({
               const from = (event.dataTransfer && event.dataTransfer.getData('text/plain')) || dragging
               setDragging(null)
               setDropTarget(null)
+              setGhost(null)
               if (typeof from !== 'string' || from === '' || from === group.id) return
               const ids = model.groups.map(item => item.id)
+              // No `below` verdict: moveGroupId falls back to the direction rule,
+              // which lands the dragged card in the target's slot and slides
+              // everything between them one step towards the hole it left.
               const next = moveGroupId(ids, from, group.id)
               let changed = next.length !== ids.length
               if (!changed) changed = next.some((id, index) => id !== ids[index])
-              if (changed) store.markOrder(next)
+              if (!changed) return
+              // Capture where every card sits right now, commit the new order
+              // immediately, and let the layout effect below turn that into a
+              // slide. Committing first and animating second is what keeps one
+              // coordinate system: there is never a frame where the DOM order
+              // and the applied offsets disagree.
+              const list = listRef.current
+              if (list !== null) {
+                const tops = new Map()
+                for (const card of list.querySelectorAll('.sr-group')) {
+                  tops.set(card.getAttribute('data-sr-group'), card.getBoundingClientRect().top)
+                }
+                flipFrom.current = tops
+              }
+              store.markOrder(next)
+              setSettling(from)
+              if (ghostTimer.current !== null) clearTimeout(ghostTimer.current)
+              ghostTimer.current = setTimeout(() => {
+                setSettling(null)
+                ghostTimer.current = null
+              }, 320)
             },
           },
-            // Atmosphere only for live, open cards: a read or failed-only group
-            // (and any collapsed card) carries no wave node at all.
-            open && live ? waveLayer() : null,
-            h('div', {
-              className: 'sr-card-bar',
-              onContextMenu: group.id === UNGROUPED_ID ? undefined : openWorkspaceMenu,
-            },
-              h('button', {
+            // Hand-built card. The official DisclosureRow renders its children
+            // conditionally, so an opening card cannot animate and every row
+            // reads as static. Owning the DOM lets one wrapper carry the
+            // height, the stagger and the spring together.
+            h('div', { className: 'sr-group-head' },
+              // The runner is the header's own background layer. It is the
+              // first child so the grip, the title and the chips all paint
+              // over it, and it is only mounted for live cards: an idle card
+              // pays nothing at all for a feature it would not show.
+              live
+                ? h(RunnerCanvas, { key: 'runner', mode: pending ? 'gasp' : 'run' })
+                : null,
+              // The grip leads the card. It is the only way to reorder a group,
+              // and a control you have to hunt for on the far edge of a 1600px
+              // row may as well not exist. Toning it down rather than hiding it
+              // keeps the header quiet without hiding the affordance.
+              group.id === UNGROUPED_ID ? null : h('button', {
                 type: 'button',
-                className: 'sr-grip',
+                className: 'sr-group-action is-grip',
                 draggable: true,
                 'data-sr-grip': group.id,
                 'aria-label': t('group.drag'),
                 title: t('group.drag'),
                 onDragStart: event => {
                   setDragging(group.id)
+                  setSettling(null)
                   if (event.dataTransfer) {
                     event.dataTransfer.setData('text/plain', group.id)
                     event.dataTransfer.effectAllowed = 'move'
+                    // The browser still draws its own image; hide it so the
+                    // only thing following the pointer is our ghost.
+                    try {
+                      const blank = document.createElement('canvas')
+                      blank.width = 1
+                      blank.height = 1
+                      event.dataTransfer.setDragImage(blank, 0, 0)
+                    } catch (error) {
+                      console.warn('[session-radar] could not blank the drag image', error)
+                    }
                   }
+                  // Anchor the ghost to the header the user actually
+                  // grabbed, not to the whole expanded card: a 12-session
+                  // card would otherwise cover the list it is dropping into.
+                  const source = event.currentTarget
+                  const card = source === null || source === undefined ? null : source.closest('.sr-group')
+                  // The first frame must not use event.clientX/clientY. During
+                  // a real HTML5 drag those fields are not required to carry the
+                  // pointer: Chromium reports the element origin, so the ghost
+                  // was born in the top-left of the viewport and only jumped to
+                  // the cursor once the first dragover arrived. The grip is
+                  // guaranteed to be under the pointer when the drag starts, so
+                  // its geometry is both reliable and already the right answer.
+                  const gripRect = source === null || source === undefined
+                    ? null
+                    : source.getBoundingClientRect()
+                  const rect = card === null ? null : card.getBoundingClientRect()
+                  // A drag must never be silently inert: if the card cannot
+                  // be measured we still show the ghost, using a sane width
+                  // instead of returning early and leaving the cursor bare.
+                  const width = rect !== null && rect.width > 0 ? rect.width : 220
+                  const cardTop = rect === null ? 0 : rect.top
+                  const pointerX = gripRect === null ? 0 : gripRect.left + gripRect.width / 2
+                  const pointerY = gripRect === null
+                    ? cardTop + 30
+                    : gripRect.top + gripRect.height / 2
+                  // offsetY is the distance from the card's top edge to the
+                  // pointer, so every later dragover can pin the ghost to the
+                  // same relative spot instead of letting it drift under the
+                  // cursor as the list scrolls.
+                  const offsetY = Math.max(0, pointerY - cardTop)
+                  setGhost({
+                    id: group.id,
+                    title,
+                    width,
+                    height: 34,
+                    x: pointerX,
+                    y: pointerY - offsetY,
+                    offsetY,
+                    left: rect === null ? 0 : rect.left,
+                  })
                 },
                 onDragEnd: () => {
                   setDragging(null)
                   setDropTarget(null)
+                  setGhost(null)
                 },
-                // The grip is its own button, never inside the head; the stop
-                // is defensive so a click can only ever start a drag.
                 onClick: event => event.stopPropagation(),
               }, gripGlyph()),
               h('button', {
                 type: 'button',
-                className: 'sr-card-head',
+                className: 'sr-group-toggle',
                 'aria-expanded': open ? 'true' : 'false',
-                onClick: () => setExpanded(previous => ({ ...previous, [group.id]: !open })),
+                onClick: onToggle,
               },
-              h('span', { className: 'sr-caret', 'aria-hidden': 'true' }, open ? '▾' : '▸'),
-              h('span', { className: 'sr-card-title' }, title),
-              h('span', { className: 'sr-card-meta' }, meta),
-              h('span', { className: 'sr-chips' },
-                group.counts.running > 0
-                  ? h('span', { className: 'sr-chip is-running' },
-                    t('summary.running') + ' ' + group.counts.running)
-                  : null,
-                group.counts.pending > 0
-                  ? h('span', { className: 'sr-chip is-pending' },
-                    t('summary.pending') + ' ' + group.counts.pending)
-                  : null,
-                group.counts.unread > 0
-                  ? h('span', { className: 'sr-chip' },
-                    t('summary.unread') + ' ' + group.counts.unread)
-                  : null,
-                group.counts.failed > 0
-                  ? h('span', { className: 'sr-chip is-failed' },
-                    t('summary.failed') + ' ' + group.counts.failed)
-                  : null,
+                glyph === null ? null : h('span', { className: 'sr-group-glyph' }, glyph),
+                h('span', { className: 'sr-group-name' },
+                  h(TextShimmer, { active: running || subagents }, title),
+                ),
+                h('span', { className: 'sr-group-meta' }, meta),
+                h('span', { className: 'sr-group-chevron', 'aria-hidden': 'true' }),
               ),
-              ),
-              group.id === UNGROUPED_ID
-                ? null
-                : h('span', { className: 'sr-card-actions' },
+              chipStrip,
+              group.id === UNGROUPED_ID ? null : h('span', { className: 'sr-group-actions' },
+
                   h('button', {
                     type: 'button',
-                    className: 'sr-card-action',
+                    className: 'sr-group-action',
                     'data-sr-group-new': group.id,
                     'aria-label': t('group.newSession'),
                     title: t('group.newSession'),
@@ -3265,7 +4375,7 @@ window.__ModuleLoader__.load({
                   }, plusGlyph()),
                   h('button', {
                     type: 'button',
-                    className: 'sr-card-action',
+                    className: 'sr-group-action',
                     'data-sr-group-menu': group.id,
                     'aria-haspopup': 'menu',
                     'aria-label': t('group.more'),
@@ -3274,7 +4384,13 @@ window.__ModuleLoader__.load({
                   }, moreGlyph()),
                 ),
             ),
-            open ? h('div', { className: 'sr-list' }, group.sessions.map(renderRow)) : null,
+            // A grid wrapper animates 0fr to 1fr. The browser resolves the real
+            // height itself, so nothing measures the DOM while the card opens.
+            h('div', { className: 'sr-group-shell' },
+              h('div', { className: 'sr-group-body' },
+                h('div', { className: 'sr-list' }, group.sessions.map(renderRow)),
+              ),
+            ),
           )
         }
 
@@ -3283,6 +4399,12 @@ window.__ModuleLoader__.load({
 
         return h('div', { 'data-dsh-session-radar': '' },
           h('style', null, CSS),
+          // Refresh failures are announced before the header so they cannot be
+          // mistaken for part of the title block, and they push the counters
+          // down rather than overlaying them.
+          refreshFailed
+            ? h('p', { className: 'sr-status is-error', role: 'status' }, t('action.refreshFailed'))
+            : null,
           h('header', { className: 'sr-header' },
             h('div', { className: 'sr-heading' },
               h('h1', { className: 'sr-title' }, t('panel.title')),
@@ -3303,9 +4425,6 @@ window.__ModuleLoader__.load({
                   onClick: markAllRead,
                 }, t('action.markAllRead')),
             ),
-            refreshFailed
-              ? h('p', { className: 'sr-status is-error', role: 'status' }, t('action.refreshFailed'))
-              : null,
           ),
           h('div', { className: 'sr-filters' },
             h('button', {
@@ -3319,7 +4438,7 @@ window.__ModuleLoader__.load({
             },
               h('span', { className: 'sr-filter-main' },
                 h('span', { className: 'sr-filter-head' },
-                  h('span', { className: 'sr-dot is-running', 'aria-hidden': 'true' }),
+                  glyphIcon('running', 14),
                   h('span', { className: 'sr-filter-label' }, t('filter.running')),
                 ),
                 h('span', { className: 'sr-filter-count' }, String(model.counts.running + model.counts.subagents)),
@@ -3338,7 +4457,7 @@ window.__ModuleLoader__.load({
             },
               h('span', { className: 'sr-filter-main' },
                 h('span', { className: 'sr-filter-head' },
-                  h('span', { className: 'sr-dot is-done', 'aria-hidden': 'true' }),
+                  glyphIcon('unread', 14),
                   h('span', { className: 'sr-filter-label' }, t('filter.unread')),
                 ),
                 h('span', { className: 'sr-filter-count' }, String(model.counts.unread)),
@@ -3357,7 +4476,7 @@ window.__ModuleLoader__.load({
             },
               h('span', { className: 'sr-filter-main' },
                 h('span', { className: 'sr-filter-head' },
-                  h('span', { className: 'sr-dot is-pending', 'aria-hidden': 'true' }),
+                  glyphIcon('pending', 14),
                   h('span', { className: 'sr-filter-label' }, t('filter.pending')),
                 ),
                 h('span', { className: 'sr-filter-count' }, String(model.counts.pending)),
@@ -3376,13 +4495,30 @@ window.__ModuleLoader__.load({
                 onClick: () => setFilter(null),
               }, t('filter.clear')),
             ),
-          h('div', { className: 'sr-body' },
+          h('div', { className: 'sr-body', ref: listRef },
             loading
               ? h('p', { className: 'sr-loading' }, t('status.loading'))
               : (model.groups.length === 0
                 ? h('p', { className: 'sr-empty' }, filter === null ? t('empty.sessions') : t('empty.filtered'))
                 : model.groups.map(renderGroup)),
           ),
+          // The hand-rolled drag ghost. It sits last so it paints above the
+          // list without needing a portal, and `pointer-events: none` keeps it
+          // from stealing the drop events the cards are waiting for.
+          ghost === null
+            ? null
+            : h('div', {
+              className: 'sr-ghost',
+              'data-sr-ghost': ghost.id,
+              'aria-hidden': 'true',
+              style: {
+                width: ghost.width + 'px',
+                transform: 'translate3d(' + ghost.x + 'px,' + ghost.y + 'px,0) rotate(-1.4deg)',
+              },
+            },
+              h('span', { className: 'sr-ghost-grip' }, gripGlyph()),
+              h('span', { className: 'sr-ghost-title' }, ghost.title),
+            ),
         )
       })
       return SessionRadarPanel
@@ -3466,8 +4602,8 @@ window.__ModuleLoader__.load({
             if (id === undefined) return
             const row = snapshot.byId[id]
             if (!row || row.running === true) return
-            if (!isUnreadRow(row, view)) return
-            store.markRead([{ id, at: row.updatedAt }])
+            if (!isUnreadRow(row, view, undefined, undefined, view.outcomes)) return
+            store.markRead([{ id, at: readMarkFor(row, view.outcomes) }])
           } catch (error) {
             console.warn('[session-radar] read sync failed', error)
           }
@@ -3590,6 +4726,7 @@ window.__ModuleLoader__.load({
         baseName,
         createRadarState,
         mainViewSessionId,
+        runnerPose,
       },
     }
   },

@@ -1,6 +1,6 @@
 {
   "name": "@you-renjun/dsh-session-radar",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Session radar for the DSH Web GUI: every session grouped by workspace with running, completed and failed states, plus unread marks kept on the host so they agree across browsers.",
   "type": "module",
   "icon": "icon.svg",
@@ -34,6 +34,9 @@
         "@deepseek-ai/dsh-client-ui-workspace",
         "@deepseek-ai/dsh-api-workspace-controller",
         "@deepseek-ai/dsh-client-ui-context-menu"
+      ],
+      "external": [
+        "@deepseek-ai/dsh-client-ui-primitives"
       ]
     }
   },
