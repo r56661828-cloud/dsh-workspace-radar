@@ -3,3 +3,6 @@ node_modules/
 *.bak-*
 .DS_Store
 npm-debug.log*
+
+# Local design artefacts: probe pages and work-in-progress screenshots.
+artifacts/
