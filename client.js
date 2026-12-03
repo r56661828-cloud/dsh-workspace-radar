@@ -3020,7 +3020,7 @@ window.__ModuleLoader__.load({
      * @param mode - `run` or `gasp`.
      * @param time - seconds, for the pose cycle and the sweat drops.
      */
-    function drawRunnerFigure(ctx, w, h, phase, mode, time) {
+    function drawRunnerFigure(ctx, w, h, phase, mode, time, entry) {
       // Sized off the header, not the card width: a 1600px wide card must not
       // get a giant. 60px header -> a figure roughly 34px tall.
       const scale = Math.max(0.6, Math.min(1.35, h / 60))
@@ -3029,8 +3029,8 @@ window.__ModuleLoader__.load({
       // 0..1 into the pixel span between the lane's two ends, so the figure
       // starts clear of the title, stops short of the controls, and never
       // needs to fade at an edge. Every caller can keep thinking in phase.
-      const laneStart = laneStartX(w)
-      const laneEnd = laneEndX(w)
+      const laneStart = laneStartX(w, entry)
+      const laneEnd = laneEndX(w, entry)
       const x = laneStart + phase * (laneEnd - laneStart)
 
       // A figure waiting on the user is drawn in the pending tone, so the
@@ -3176,34 +3176,37 @@ window.__ModuleLoader__.load({
       ctx.globalAlpha = 1
     }
 
-    // How far into the header the lane may start.
-    //
-    // Measured, not guessed: the grip, the status glyph, the title and the
-    // counter are real nodes whose widths change with the workspace name and
-    // the theme, so the lane starts after whatever is actually there. Taken
-    // across all cards rather than per card: one shared clock drives every
-    // figure, and a lane that differed per card would let two runners drift
-    // apart and out of step.
-    let measuredLaneStart = 0
-
     /**
      * Left end of the run, in header pixels.
      *
-     * The lane has to clear the title, because a body on a line of text is
-     * noise. The start is the widest measured title edge plus the gap; before
-     * the first measurement it collapses to the gap alone.
+     * The start is per card, never global: workspace names differ in length by
+     * hundreds of pixels, so one shared offset either runs the figure through
+     * a long name or leaves it floating in open space after a short one. The
+     * header measures its own text block and stores the result on the entry;
+     * this falls back to the gap alone only for the frame before that lands.
+     * @param w - canvas width, used to keep a narrow card on screen.
+     * @param entry - the canvas entry whose measured start is in use.
      */
-    function laneStartX(w) {
-      const inset = measuredLaneStart + RUNNER_START_GAP
+    function laneStartX(w, entry) {
+      // `laneStart` already includes the gap: the header stores the measured
+      // text edge plus RUNNER_START_GAP, so both are applied exactly once. The
+      // gap alone is the fallback for a card that has not measured yet.
+      const start = entry !== null && entry !== undefined && typeof entry.laneStart === 'number'
+        ? entry.laneStart
+        : RUNNER_START_GAP
       // The lane is only meaningful if there is room for it; on a narrow card
-      // collapsing to the inset keeps the figure on screen instead of pinning
-      // start and end to the same spot and hiding it.
-      return Math.max(0, Math.min(inset, w * 0.5))
+      // clamping keeps the figure on screen instead of pinning start and end
+      // to the same spot and hiding it.
+      return Math.max(0, Math.min(start, w * 0.5))
     }
 
-    /** Right end of the run: the action buttons keep this much breathing room. */
-    function laneEndX(w) {
-      return Math.max(laneStartX(w) + 1, w - RUNNER_END_GAP)
+    /**
+     * Right end of the run: the action buttons keep this much breathing room.
+     * @param w - canvas width.
+     * @param entry - the canvas entry, whose lane start bounds this one.
+     */
+    function laneEndX(w, entry) {
+      return Math.max(laneStartX(w, entry) + 1, w - RUNNER_END_GAP)
     }
 
     /**
@@ -3281,7 +3284,7 @@ window.__ModuleLoader__.load({
         // stopped last week must not fall back to the end of the lane.
         entry.phase = phase
         ctx.globalAlpha = Math.max(0, fade)
-        drawRunnerFigure(ctx, w, h, phase, mode, seconds)
+        drawRunnerFigure(ctx, w, h, phase, mode, seconds, entry)
         ctx.globalAlpha = 1
       })
     }
@@ -3367,9 +3370,18 @@ window.__ModuleLoader__.load({
      * The per-card background runner. Mounted only for live cards, sized to the
      * header it sits behind, and removed as soon as the card is no longer live.
      * @param mode - `run` while working, `gasp` while waiting on the user.
+     * @param laneRef - per-card object holding the measured lane start. It is
+     *   a plain object on purpose: it survives the remount that a mode change
+     *   causes, so a figure that stops for confirmation keeps its lane.
      */
-    function RunnerCanvas({ mode }) {
+    function RunnerCanvas({ mode, laneRef }) {
       const ref = React.useRef(null)
+      // The lane belongs to the card, so it is measured here, from the header
+      // this canvas actually lives in, rather than from a panel-wide slot.
+      const byId = id => {
+        const head = ref.current === null ? null : ref.current.closest('.sr-group-head')
+        return head === null ? null : head.querySelector('[data-sr-' + id + ']')
+      }
       // The figure's position belongs to the card, not to the canvas: a state
       // change remounts the component (the element is keyed by mode), but the
       // character is supposed to stay exactly where it was standing.
@@ -3377,9 +3389,39 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const canvas = ref.current
         if (canvas === null) return undefined
-        const entry = { canvas, ctx: null, dpr: 1, w: 0, h: 0, mode, phase: undefined, hold: hold.current }
+        const entry = {
+          canvas,
+          ctx: null,
+          dpr: 1,
+          w: 0,
+          h: 0,
+          mode,
+          phase: undefined,
+          hold: hold.current,
+          // Where this card's own text block ends, plus the gap. Per canvas,
+          // because every workspace name has a different width. Seeded from
+          // the ref so a remount starts where the previous canvas left off.
+          laneStart: laneRef !== undefined && laneRef !== null && typeof laneRef.laneStart === 'number'
+            ? laneRef.laneStart
+            : undefined,
+        }
+        // Measure this card's own text block. A lane cannot be read before the
+        // nodes exist, and the runner mounts as the header's first child,
+        // ahead of the counter it needs, so the first attempt may legitimately
+        // find nothing; the ResizeObserver retries once layout settles.
+        // Written back to laneRef so the position survives a remount.
+        const syncLane = () => {
+          const head = canvas.parentElement
+          if (head === null) return
+          const measured = measureLaneStart(head, byId('meta'), null)
+          if (measured <= 0) return
+          entry.laneStart = measured + RUNNER_START_GAP
+          const ref = laneRef === undefined || laneRef === null ? null : laneRef
+          if (ref !== null) ref.laneStart = entry.laneStart
+        }
         const resize = () => {
           const rect = canvas.getBoundingClientRect()
+          syncLane()
           const dpr = window.devicePixelRatio || 1
           // A zero-width canvas would throw on setTransform maths later; the
           // header always has width but a hidden tab can report 0.
@@ -3904,28 +3946,21 @@ window.__ModuleLoader__.load({
         // Declared once here and shared by every card rather than one per row:
         // the lane is a single global measurement, and the runner reads the
         // most recently mounted header, which is the card it is drawing in.
-        // The header the lane is measured against. Only one card is live at a
-        // time in practice, and React detaches the old ref before attaching
-        // the new one, so the survivor is always a header on screen.
-        const headRef = React.useRef(null)
-        const metaRef = React.useRef(null)
-        const actionsRef = React.useRef(null)
-        // A lane cannot be measured before the nodes it depends on are in the
-        // document, and the runner mounts as the header's first child, ahead
-        // of the title it needs. The header itself commits with the same ref
-        // mutation, but a parent attaches before its children are painted, so
-        // the measurement is deferred one frame rather than taken in the
-        // effect. Re-measured whenever the group set changes, which is the
-        // only thing that can move the widest title.
-        React.useLayoutEffect(() => {
-          const head = headRef.current
-          if (head === null) return
-          const frame = requestAnimationFrame(() => {
-            const measured = measureLaneStart(head, metaRef.current, actionsRef.current)
-            if (measured > measuredLaneStart) measuredLaneStart = measured
-          })
-          return () => cancelAnimationFrame(frame)
-        }, [model.groups])
+        // One lane slot per card, not one for the whole panel. Workspace names
+        // differ in length by hundreds of pixels, so a shared start would run
+        // the figure through a long name; the lane belongs to the card.
+        const laneRefs = React.useRef(new Map())
+        const laneRefFor = id => {
+          let slot = laneRefs.current.get(id)
+          if (slot === undefined) {
+            // A plain mutable box, not a ref: it only has to carry one number
+            // across the remount a mode change causes, and it is read during
+            // render, which a ref would not survive.
+            slot = { laneStart: undefined }
+            laneRefs.current.set(id, slot)
+          }
+          return slot
+        }
 
         const [flip, setFlip] = React.useState(null)
         const [releasing, setReleasing] = React.useState(false)
@@ -4369,13 +4404,17 @@ window.__ModuleLoader__.load({
             // conditionally, so an opening card cannot animate and every row
             // reads as static. Owning the DOM lets one wrapper carry the
             // height, the stagger and the spring together.
-            h('div', { className: 'sr-group-head', ref: headRef },
+            h('div', { className: 'sr-group-head', 'data-sr-head': group.id },
               // The runner is the header's own background layer. It is the
               // first child so the grip, the title and the chips all paint
               // over it, and it is only mounted for live cards: an idle card
               // pays nothing at all for a feature it would not show.
               live
-                ? h(RunnerCanvas, { key: 'runner', mode: pending ? 'gasp' : 'run' })
+                ? h(RunnerCanvas, {
+                  key: 'runner',
+                  mode: pending ? 'gasp' : 'run',
+                  laneRef: laneRefFor(group.id),
+                })
                 : null,
               // The grip leads the card. It is the only way to reorder a group,
               // and a control you have to hunt for on the far edge of a 1600px
@@ -4463,11 +4502,11 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'sr-group-name' },
                   h(TextShimmer, { active: running || subagents }, title),
                 ),
-                h('span', { className: 'sr-group-meta', ref: metaRef }, meta),
+                h('span', { className: 'sr-group-meta', 'data-sr-meta': group.id }, meta),
                 h('span', { className: 'sr-group-chevron', 'aria-hidden': 'true' }),
               ),
               chipStrip,
-              group.id === UNGROUPED_ID ? null : h('span', { className: 'sr-group-actions', ref: actionsRef },
+              group.id === UNGROUPED_ID ? null : h('span', { className: 'sr-group-actions' },
 
                   h('button', {
                     type: 'button',
