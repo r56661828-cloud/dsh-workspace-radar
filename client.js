@@ -2677,9 +2677,9 @@ window.__ModuleLoader__.load({
     // The literal the success token resolves to in this theme. Canvas needs a
     // real colour, and this is what the token stands for if resolution fails.
     const ART_SUCCESS_FALLBACK = 'rgb(34, 197, 94)'
-    // The far side of the figure. Canvas has no per-shape shading here, so the
-    // front/back split comes from a second, dimmer copy of the same hue.
-    const ART_SUCCESS_FAR = 'var(--dsw-alias-state-success-primary)'
+    // Same for the pending tone the gasping figure wears. Canvas cannot resolve
+    // var() itself, and a missing fallback would silently paint black.
+    const ART_WARN_FALLBACK = 'rgb(245, 158, 11)'
 
     /** Ground line shared by every card vignette, tinted like the stage. */
     function artGround(tone) {
@@ -2780,13 +2780,23 @@ window.__ModuleLoader__.load({
     let runnerOrigin = 0
     // True while the loop is parked because reduced motion is on.
     let runnerPaused = false
+    // Where the last drawn frame left the figure, in phase units. A card that
+    // changes state mid-run must be able to keep its position: a group that
+    // stops for confirmation is drawn for the first time with mode `gasp`, and
+    // without a hand-off it would appear at the far end of the lane instead of
+    // where the running figure actually was.
+    let runnerHandoffPhase = null
 
     // Seconds a figure takes to cross the card. Slow enough to stay peripheral;
     // at this speed the figure reads as background motion rather than an alert.
     const RUNNER_CROSS_SECONDS = 7.4
-    // The jog on and off the edges, so the figure never pops into existence at
-    // x=0 or vanishes against the right border.
-    const RUNNER_FADE = 0.16
+    // The figure runs solid, with no edge fade. Fading was only ever a patch
+    // for the pop at x=0; inset the span instead and the edges look deliberate.
+    // Padding after the title: the run starts this far clear of the text it
+    // would otherwise lap over, and the resting pose stops this far short of
+    // the action buttons on the right.
+    const RUNNER_START_GAP = 24
+    const RUNNER_END_GAP = 40
 
     /**
      * Resolve a CSS colour, including a var() reference, to something canvas
@@ -2978,10 +2988,13 @@ window.__ModuleLoader__.load({
     /**
      * The gasping pose.
      *
-     * Leg angles are deliberately mismatched: the front leg reaches further
-     * forward and its knee bends back, the back leg sits lower and folds
-     * harder. A rig with two identical legs looks flat no matter how the arms
-     * are drawn, because both knees land on the same horizontal line.
+     * Leg angles are deliberately mismatched, but only slightly: both thighs
+     * reach forward and both shins stay close to vertical, so the figure
+     * stands on its feet with the weight on its knees rather than squatting.
+     * The earlier pair folded the shins back hard, which read as sitting on a
+     * chair. The back leg sits a little lower and a little further back so the
+     * two knees do not land on one horizontal line, which is what kept the
+     * older pose flat.
      *
      * @returns the pose plus the angles the arms need to reach the knees.
      */
@@ -2993,8 +3006,8 @@ window.__ModuleLoader__.load({
         head: breath.head,
         // Handed to the draw as raw knee angles: the arm is aimed along
         // shoulder->knee so the hand lands on the joint rather than near it.
-        legF: [45, -30],
-        legB: [18, -48],
+        legF: [42, -5],
+        legB: [22, -12],
       }
     }
 
@@ -3012,30 +3025,29 @@ window.__ModuleLoader__.load({
       // get a giant. 60px header -> a figure roughly 34px tall.
       const scale = Math.max(0.6, Math.min(1.35, h / 60))
       const figureW = 30 * scale
-      // Slide across the full width plus the body, so the whole silhouette
-      // clears both edges instead of half emerging from one.
-      const x = -figureW + phase * (w + figureW * 2)
+      // The run is a lane, not the whole card. `phase` is remapped here from
+      // 0..1 into the pixel span between the lane's two ends, so the figure
+      // starts clear of the title, stops short of the controls, and never
+      // needs to fade at an edge. Every caller can keep thinking in phase.
+      const laneStart = laneStartX(w)
+      const laneEnd = laneEndX(w)
+      const x = laneStart + phase * (laneEnd - laneStart)
 
-      const ink = canvasColor(ART_SUCCESS, ART_SUCCESS_FALLBACK)
-      // The far side of the body is drawn dimmer. Two limbs at one opacity and
-      // one width read as a flat tangle; the value split is what gives the
-      // figure a front and a back without any shading.
-      const farInk = canvasColor(ART_SUCCESS_FAR, ART_SUCCESS_FALLBACK)
-      // Very low alpha: this sits behind a title, chips and buttons. Alpha
-      // rather than a dimmer token, so it composites over any card background.
-      const baseAlpha = mode === 'gasp' ? 0.14 : 0.11
+      // A figure waiting on the user is drawn in the pending tone, so the
+      // colour agrees with the card it is standing in. A running figure keeps
+      // the success tone it has always had.
+      const ink = mode === 'gasp'
+        ? canvasColor(ART_WARN, ART_WARN_FALLBACK)
+        : canvasColor(ART_SUCCESS, ART_SUCCESS_FALLBACK)
+      // The far side of the body uses the same colour at the same opacity. It
+      // used to be drawn dimmer to separate front from back, but the figure is
+      // meant to be a solid silhouette; the stroke widths alone carry depth.
+      const farInk = ink
+      // Fully opaque. The figure is no longer washed out: it is meant to read
+      // as an object in the card, not as a watermark under the title.
+      const baseAlpha = 1
 
       const pose = mode === 'gasp' ? gaspRunnerPose(time) : sampleRunnerPose(time)
-      // Motion needs something to move against. On a flat card a figure
-      // sliding sideways has no frame of reference, which reads as stutter
-      // even at a full frame rate. A ground line with ticks scrolling
-      // backwards at the stride rate supplies one for a few stroke calls.
-      const groundY = h - 1.5 * scale
-      const tickSpacing = 13
-      // Scroll distance tracks the figure so the ground appears to pass
-      // beneath it rather than moving independently.
-      const scroll = mode === 'gasp' ? 0 : time * (w + figureW * 2) / RUNNER_CROSS_SECONDS
-
       // Angles are measured from straight down, which is why `down` and `up`
       // exist: a limb at 0 points at the floor, at 90 points horizontally.
       const RAD = Math.PI / 180
@@ -3114,27 +3126,6 @@ window.__ModuleLoader__.load({
       ctx.lineCap = 'round'
       ctx.lineJoin = 'round'
 
-      // Ground: one faint baseline plus ticks that scroll with the run. Kept
-      // to the same success tone so it belongs to the figure rather than to
-      // the card chrome.
-      ctx.globalAlpha = baseAlpha * 0.5
-      ctx.strokeStyle = farInk
-      ctx.lineWidth = 1 * scale
-      ctx.beginPath()
-      ctx.moveTo(0, groundY)
-      ctx.lineTo(w, groundY)
-      ctx.stroke()
-      if (mode !== 'gasp') {
-        const offset = ((scroll % tickSpacing) + tickSpacing) % tickSpacing
-        ctx.globalAlpha = baseAlpha * 0.38
-        ctx.beginPath()
-        for (let tx = -tickSpacing + offset; tx < w; tx += tickSpacing) {
-          ctx.moveTo(tx, groundY - 2.2 * scale)
-          ctx.lineTo(tx + tickSpacing * 0.42, groundY - 2.2 * scale)
-        }
-        ctx.stroke()
-      }
-
       const legF = limb(hipX, hipY, pose.legF)
       const legB = limb(hipX, hipY, pose.legB)
       // Running swings the arms; gasping plants the hands on the knees.
@@ -3142,27 +3133,30 @@ window.__ModuleLoader__.load({
       const armBEnd = mode === 'gasp' ? armTo(legB.midX, legB.midY) : arm(pose.armB)
 
       // Far limbs first, thinner and dimmer, so the near ones read as in front.
-      const farW = 1.5
-      line(hipX, hipY, legB.midX, legB.midY, farInk, farW, baseAlpha * 0.78)
-      line(legB.midX, legB.midY, legB.endX, legB.endY, farInk, farW, baseAlpha * 0.78)
-      line(shoulderX, shoulderY, armBEnd.x, armBEnd.y, farInk, farW, baseAlpha * 0.78)
+      // Widths are the 1.5/2.1/2.6 set raised by 40%: at 60px the default
+      // figure read as a wire outline. The ratio between the three stays as
+      // it was, so the near/far depth cue survives the extra weight.
+      const farW = 2.1
+      line(hipX, hipY, legB.midX, legB.midY, farInk, farW, baseAlpha)
+      line(legB.midX, legB.midY, legB.endX, legB.endY, farInk, farW, baseAlpha)
+      line(shoulderX, shoulderY, armBEnd.x, armBEnd.y, farInk, farW, baseAlpha)
 
       // Torso: the heaviest line, which is what holds the figure together.
-      line(hipX, hipY, neckX, neckY, ink, 2.6, baseAlpha * 1.35)
+      line(hipX, hipY, neckX, neckY, ink, 3.6, baseAlpha)
 
       // Near leg.
-      line(hipX, hipY, legF.midX, legF.midY, ink, 2.1, baseAlpha)
-      line(legF.midX, legF.midY, legF.endX, legF.endY, ink, 2.1, baseAlpha)
+      line(hipX, hipY, legF.midX, legF.midY, ink, 2.9, baseAlpha)
+      line(legF.midX, legF.midY, legF.endX, legF.endY, ink, 2.9, baseAlpha)
 
       // Head.
-      ctx.globalAlpha = baseAlpha * 1.25
+      ctx.globalAlpha = baseAlpha
       ctx.fillStyle = ink
       ctx.beginPath()
       ctx.arc(headX, headY, RUNNER_LIMB.headR * scale, 0, Math.PI * 2)
       ctx.fill()
 
       // Near arm.
-      line(shoulderX, shoulderY, armFEnd.x, armFEnd.y, ink, 2.1, baseAlpha)
+      line(shoulderX, shoulderY, armFEnd.x, armFEnd.y, ink, 2.9, baseAlpha)
 
       // Sweat only when out of breath: two drops leaving the head, falling and
       // fading. At this alpha they register as effort, not as a particle show.
@@ -3182,24 +3176,83 @@ window.__ModuleLoader__.load({
       ctx.globalAlpha = 1
     }
 
+    // How far into the header the lane may start.
+    //
+    // Measured, not guessed: the grip, the status glyph, the title and the
+    // counter are real nodes whose widths change with the workspace name and
+    // the theme, so the lane starts after whatever is actually there. Taken
+    // across all cards rather than per card: one shared clock drives every
+    // figure, and a lane that differed per card would let two runners drift
+    // apart and out of step.
+    let measuredLaneStart = 0
+
+    /**
+     * Left end of the run, in header pixels.
+     *
+     * The lane has to clear the title, because a body on a line of text is
+     * noise. The start is the widest measured title edge plus the gap; before
+     * the first measurement it collapses to the gap alone.
+     */
+    function laneStartX(w) {
+      const inset = measuredLaneStart + RUNNER_START_GAP
+      // The lane is only meaningful if there is room for it; on a narrow card
+      // collapsing to the inset keeps the figure on screen instead of pinning
+      // start and end to the same spot and hiding it.
+      return Math.max(0, Math.min(inset, w * 0.5))
+    }
+
+    /** Right end of the run: the action buttons keep this much breathing room. */
+    function laneEndX(w) {
+      return Math.max(laneStartX(w) + 1, w - RUNNER_END_GAP)
+    }
+
+    /**
+     * Measure where the run may begin, from the header's own children.
+     *
+     * The counter is what has to be cleared, not the title: the header reads
+     * "name · N 个会话", and starting after the name alone put the figure
+     * between the two pieces of text. The counter's right edge is the end of
+     * the header's text block, so that is the measurement.
+     * @param head - the `.sr-group-head` element.
+     * @param meta - the `.sr-group-meta` counter, or null when absent.
+     * @param actions - the `.sr-group-actions` element, or null for UNGROUPED.
+     * @returns the text block's right edge in header-relative pixels, or 0
+     *   when it cannot be measured.
+     */
+    function measureLaneStart(head, meta, actions) {
+      let right = null
+      if (meta !== null && meta !== undefined) {
+        right = meta.getBoundingClientRect().right
+      } else if (actions !== null && actions !== undefined) {
+        right = actions.getBoundingClientRect().left
+      }
+      if (right === null) return 0
+      const headLeft = head.getBoundingClientRect().left
+      return Math.max(0, right - headLeft)
+    }
+
     /**
      * Where the figure is and how solid it is, for one instant.
      *
-     * A running figure sweeps 0..1 across the card and fades in and out at
-     * the two edges, so it never pops into existence against a border. A
-     * gasping figure is not travelling at all: it stands where it stopped,
-     * fully solid, which is also why the two states read as one actor.
+     * A running figure sweeps 0..1 across the card's lane and loops. There is
+     * no opacity ramp at either edge: the lane is inset far enough from both
+     * ends that arriving and leaving are visibly deliberate rather than faded
+     * away. A gasping figure stays where the run left it, so the two states
+     * read as one actor who stopped rather than a second one arriving.
      * @param seconds - elapsed seconds on the shared clock.
      * @param mode - `run` or `gasp`.
-     * @returns phase in 0..1 and an opacity multiplier in 0..1.
+     * @param handoff - phase the last frame left the figure at, used by
+     *   `gasp` when it has to place a figure it has never drawn. Omit to
+     *   stop at the end of the lane.
+     * @returns phase in 0..1 and an opacity multiplier in 0..1. The figure is
+     *   never faded, so the multiplier is always 1; it stays in the shape
+     *   because the draw loop composites with it.
      */
-    function runnerPose(seconds, mode) {
-      if (mode === 'gasp') return { phase: 0.5, fade: 1 }
+    function runnerPose(seconds, mode, handoff) {
+      if (mode === 'gasp') return { phase: typeof handoff === 'number' ? handoff : 1, fade: 1 }
       const raw = (seconds % RUNNER_CROSS_SECONDS) / RUNNER_CROSS_SECONDS
       // Clamp: a negative or over-1 phase would draw off-canvas.
-      const phase = Math.min(1, Math.max(0, raw))
-      const fade = Math.min(1, Math.min(raw, 1 - raw) / RUNNER_FADE)
-      return { phase, fade: Math.max(0, fade) }
+      return { phase: Math.min(1, Math.max(0, raw)), fade: 1 }
     }
     /**
      * Draw every registered runner canvas.
@@ -3221,7 +3274,12 @@ window.__ModuleLoader__.load({
         ctx.setTransform(1, 0, 0, 1, 0, 0)
         ctx.clearRect(0, 0, canvas.width, canvas.height)
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-        const { phase, fade } = runnerPose(seconds, mode)
+        const handoff = typeof entry.hold === 'number' ? entry.hold : runnerHandoffPhase
+        const { phase, fade } = runnerPose(seconds, mode, handoff)
+        // Remember where this frame sits. The static poses (gasp) never move,
+        // so their own phase is the right value to hand on: a figure that
+        // stopped last week must not fall back to the end of the lane.
+        entry.phase = phase
         ctx.globalAlpha = Math.max(0, fade)
         drawRunnerFigure(ctx, w, h, phase, mode, seconds)
         ctx.globalAlpha = 1
@@ -3262,6 +3320,17 @@ window.__ModuleLoader__.load({
     }
 
     function addRunnerCanvas(entry) {
+      // Carry the position over from whatever was drawn last, but only for a
+      // figure that has never drawn a frame of its own. A running figure has
+      // its position dictated by the clock, so handing it a remembered phase
+      // would make it stutter at whatever offset the previous card ended on.
+      if (entry.mode === 'gasp' && runnerHandoffPhase === null) {
+        let last = null
+        runnerCanvases.forEach(previous => {
+          if (typeof previous.phase === 'number') last = previous.phase
+        })
+        if (last !== null) runnerHandoffPhase = last
+      }
       runnerCanvases.add(entry)
       if (runnerPaused && !prefersReducedMotion()) runnerPaused = false
       if (runnerFrame === 0 && !runnerPaused) runnerFrame = requestAnimationFrame(pumpRunner)
@@ -3301,10 +3370,14 @@ window.__ModuleLoader__.load({
      */
     function RunnerCanvas({ mode }) {
       const ref = React.useRef(null)
+      // The figure's position belongs to the card, not to the canvas: a state
+      // change remounts the component (the element is keyed by mode), but the
+      // character is supposed to stay exactly where it was standing.
+      const hold = React.useRef(null)
       React.useEffect(() => {
         const canvas = ref.current
         if (canvas === null) return undefined
-        const entry = { canvas, ctx: null, dpr: 1, w: 0, h: 0, mode }
+        const entry = { canvas, ctx: null, dpr: 1, w: 0, h: 0, mode, phase: undefined, hold: hold.current }
         const resize = () => {
           const rect = canvas.getBoundingClientRect()
           const dpr = window.devicePixelRatio || 1
@@ -3326,6 +3399,10 @@ window.__ModuleLoader__.load({
         else window.addEventListener('resize', resize)
         const remove = addRunnerCanvas(entry)
         return () => {
+          // Park the position before the canvas goes away, so the replacement
+          // draws the same character in the same spot instead of wherever its
+          // own mode would otherwise put it.
+          if (typeof entry.phase === 'number') hold.current = entry.phase
           remove()
           if (observer !== null) observer.disconnect()
           else window.removeEventListener('resize', resize)
@@ -3823,6 +3900,33 @@ window.__ModuleLoader__.load({
         // FLIP trick: one coordinate system the whole way, which is what stops
         // the double-snap that a pre-computed offset suffered from.
         const flipFrom = React.useRef(null)
+        // Handles for the parts of a card header that bound the runner's lane.
+        // Declared once here and shared by every card rather than one per row:
+        // the lane is a single global measurement, and the runner reads the
+        // most recently mounted header, which is the card it is drawing in.
+        // The header the lane is measured against. Only one card is live at a
+        // time in practice, and React detaches the old ref before attaching
+        // the new one, so the survivor is always a header on screen.
+        const headRef = React.useRef(null)
+        const metaRef = React.useRef(null)
+        const actionsRef = React.useRef(null)
+        // A lane cannot be measured before the nodes it depends on are in the
+        // document, and the runner mounts as the header's first child, ahead
+        // of the title it needs. The header itself commits with the same ref
+        // mutation, but a parent attaches before its children are painted, so
+        // the measurement is deferred one frame rather than taken in the
+        // effect. Re-measured whenever the group set changes, which is the
+        // only thing that can move the widest title.
+        React.useLayoutEffect(() => {
+          const head = headRef.current
+          if (head === null) return
+          const frame = requestAnimationFrame(() => {
+            const measured = measureLaneStart(head, metaRef.current, actionsRef.current)
+            if (measured > measuredLaneStart) measuredLaneStart = measured
+          })
+          return () => cancelAnimationFrame(frame)
+        }, [model.groups])
+
         const [flip, setFlip] = React.useState(null)
         const [releasing, setReleasing] = React.useState(false)
         const now = Date.now()
@@ -4265,7 +4369,7 @@ window.__ModuleLoader__.load({
             // conditionally, so an opening card cannot animate and every row
             // reads as static. Owning the DOM lets one wrapper carry the
             // height, the stagger and the spring together.
-            h('div', { className: 'sr-group-head' },
+            h('div', { className: 'sr-group-head', ref: headRef },
               // The runner is the header's own background layer. It is the
               // first child so the grip, the title and the chips all paint
               // over it, and it is only mounted for live cards: an idle card
@@ -4359,11 +4463,11 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'sr-group-name' },
                   h(TextShimmer, { active: running || subagents }, title),
                 ),
-                h('span', { className: 'sr-group-meta' }, meta),
+                h('span', { className: 'sr-group-meta', ref: metaRef }, meta),
                 h('span', { className: 'sr-group-chevron', 'aria-hidden': 'true' }),
               ),
               chipStrip,
-              group.id === UNGROUPED_ID ? null : h('span', { className: 'sr-group-actions' },
+              group.id === UNGROUPED_ID ? null : h('span', { className: 'sr-group-actions', ref: actionsRef },
 
                   h('button', {
                     type: 'button',

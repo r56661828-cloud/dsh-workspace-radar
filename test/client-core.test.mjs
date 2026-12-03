@@ -1645,27 +1645,43 @@ test('apply: registers both seats with the shared panel id and releases everythi
   assert.equal(calls.some(call => call[0] === 'locale.release'), true)
   assert.equal(calls.some(call => call[0] === 'slots.release'), true)
 })
-test('runnerPose: a running figure fades in and out and never leaves 0..1', () => {
-  // The two edges must be transparent: a figure that appeared solid against
-  // the card border looked like it had blinked into existence.
-  assert.equal(core.runnerPose(0, 'run').fade, 0)
+test('runnerPose: a running figure sweeps 0..1 solidly and loops', () => {
+  // The edge fade is gone: the lane is inset from the title and the action
+  // buttons instead, so the figure must be fully opaque for the whole run.
+  const start = core.runnerPose(0, 'run')
+  assert.equal(start.phase, 0)
+  assert.equal(start.fade, 1)
   for (let t = 0; t < 8; t += 0.37) {
     const { phase, fade } = core.runnerPose(t, 'run')
     assert.ok(phase >= 0 && phase <= 1, `phase in range at ${t}`)
-    assert.ok(fade >= 0 && fade <= 1, `fade in range at ${t}`)
+    assert.equal(fade, 1, `opaque at ${t}`)
   }
-  // Mid-crossing it is fully opaque, which is where the reduced-motion still
-  // frame parks it.
+  // Mid-crossing it is halfway along.
   const mid = core.runnerPose(7.4 / 2, 'run')
   assert.ok(mid.phase > 0.4 && mid.phase < 0.6)
-  assert.equal(mid.fade, 1)
+  // The loop restarts rather than stopping at the right end.
+  assert.ok(core.runnerPose(7.4, 'run').phase < 0.01)
 })
 
-test('runnerPose: a gasping figure stands still and stays visible', () => {
-  // Regression: the reduced-motion frame used to render nothing because the
-  // gasping pose was not distinguished from a reading at the fade-in edge.
+test('runnerPose: a gasping figure waits at the far end of the lane', () => {
+  // With no hand-off it stopped where the run would have ended, and it is
+  // fully solid.
   const a = core.runnerPose(0, 'gasp')
   const b = core.runnerPose(5.5, 'gasp')
-  assert.deepEqual(a, { phase: 0.5, fade: 1 })
+  assert.deepEqual(a, { phase: 1, fade: 1 })
   assert.deepEqual(a, b)
+})
+
+test('runnerPose: a gasping figure keeps the position it was handed', () => {
+  // Regression: a group that went from running to needing confirmation used to
+  // jump to the end of the lane, because the first frame drawn for it was
+  // already `gasp` and had no idea where the running figure had got to. The
+  // figure is supposed to stop dead and start panting, not teleport.
+  assert.equal(core.runnerPose(0, 'gasp', 0.37).phase, 0.37)
+  // The hand-off does not make the pose drift: panting is stationary.
+  assert.equal(core.runnerPose(9.9, 'gasp', 0.37).phase, 0.37)
+  // It is still fully solid either way.
+  assert.equal(core.runnerPose(0, 'gasp', 0.37).fade, 1)
+  // A running figure ignores the hand-off entirely: its position is the clock.
+  assert.equal(core.runnerPose(7.4 / 2, 'run', 0.9).phase, 0.5)
 })
