@@ -566,6 +566,7 @@ window.__ModuleLoader__.load({
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
+  font-size: 16px;
   font-weight: 600;
   letter-spacing: -0.01em;
   text-overflow: ellipsis;
@@ -954,7 +955,7 @@ window.__ModuleLoader__.load({
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
