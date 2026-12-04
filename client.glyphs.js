@@ -169,9 +169,9 @@ window.__ModuleLoader__.load({
       }, inner)
     }
 
-    // 15px, not 12: the grip sits next to a 16px card title and has to read as
-    // a grabbable control at that scale. The drag ghost reuses this glyph, so
-    // both stay in step automatically.
+    // 16px, matching the status glyphs and the card title: one size for every
+    // mark in the header. The drag ghost reuses this glyph, so both stay in
+    // step automatically.
     function gripGlyph() {
       const dots = []
       for (const cx of [5.5, 10.5]) {
@@ -181,8 +181,8 @@ window.__ModuleLoader__.load({
       }
       return h('svg', {
         viewBox: '0 0 16 16',
-        width: 15,
-        height: 15,
+        width: 16,
+        height: 16,
         fill: 'currentColor',
         'aria-hidden': 'true',
       }, dots)
