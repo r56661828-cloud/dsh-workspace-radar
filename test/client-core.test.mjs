@@ -8,11 +8,28 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+// The client half is split into package-local chunks (client.js + one
+// client.<name>.js per layer). The browser loads them on demand through
+// `require.async`; the test loads the same files in the same order by hand:
+// each chunk registers into `registrations`, then the entry factory drives
+// the chunk factories the way `require.async` would on the page.
+import { readdirSync } from 'node:fs'
+const entrySource = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+const chunkFiles = readdirSync(new URL('..', import.meta.url))
+  .filter(name => /^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js$/.test(name))
+  .sort()
 
-let captured
-const window = { __ModuleLoader__: { load(spec) { captured = spec } } }
-new Function('window', source)(window)
+const registrations = new Map()
+const window = { __ModuleLoader__: { load(spec) { registrations.set(spec.chunk ?? spec.id, spec) } } }
+new Function('window', entrySource)(window)
+for (const name of chunkFiles) {
+  const source = readFileSync(new URL('../' + name, import.meta.url), 'utf8')
+  new Function('window', source)(window)
+}
+const captured = registrations.get('@you-renjun/dsh-session-radar')
+if (captured === undefined || typeof captured.factory !== 'function') {
+  throw new Error('entry client.js did not register a factory')
+}
 
 const ReactStub = {
   createElement(type, props, ...children) { return { type, props, children } },
@@ -78,12 +95,32 @@ function usedPrimitives(tree) {
   return found
 }
 
-const api = captured.factory(name => {
+const requireStub = name => {
   if (name === 'react') return ReactStub
   if (name === '@deepseek-ai/dsh-client-ui-primitives') return PrimitivesStub
   throw new Error('unexpected ' + name)
-})
-const core = api.__test
+}
+// apply() pulls the four logic chunks through require.async; the test
+// already materialized them, so serve them straight from the registry.
+requireStub.async = async spec => registrations.get(spec.slice(2)).factory(env)
+// Chunk factories read the shared environment from the scoped globals the
+// entry stages on the page; the test mirrors that staging exactly.
+const env = { React: ReactStub, h: ReactStub.createElement, relativeTime: PrimitivesStub.relativeTime, TextShimmer: PrimitivesStub.TextShimmer }
+window.__DSH_RADAR_ENV__ = env
+const stateExports = registrations.get('client.state.js').factory(env)
+env.state = stateExports
+window.__DSH_RADAR_STATE__ = stateExports
+const cssExports = registrations.get('client.css.js').factory(env)
+const glyphExports = registrations.get('client.glyphs.js').factory(env)
+const runnerExports = registrations.get('client.runner.js').factory(env)
+// The panel layer is inlined in the entry: its factory returns the plugin
+// surface directly (apply + __test), fed by the chunk exports.
+const api = captured.factory(requireStub)
+// The panel layer is inlined in the entry; buildPlugin runs inside apply
+// after the chunks materialize. Reuse the already-materialized exports:
+// the __test passthrough comes straight from buildPlugin's plugin surface.
+const pluginSurface = api.buildPlugin(env, stateExports, cssExports.CSS, glyphExports, runnerExports)
+const core = pluginSurface.__test
 
 const NOW = new Date(2026, 0, 20, 12, 0, 0).getTime()
 
@@ -1560,7 +1597,7 @@ test('panel render smoke: workspace cards, failed dot, unread mark and actions',
   }
 })
 
-test('apply: registers both seats with the shared panel id and releases everything', () => {
+test('apply: registers both seats with the shared panel id and releases everything', async () => {
   const calls = []
   const cleanups = []
   const fetchCalls = []
@@ -1619,7 +1656,7 @@ test('apply: registers both seats with the shared panel id and releases everythi
   }
 
   try {
-    assert.doesNotThrow(() => api.apply(ctx))
+    await api.apply(ctx)
   } finally {
     globalThis.fetch = previousFetch
   }
