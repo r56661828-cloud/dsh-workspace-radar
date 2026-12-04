@@ -1,7 +1,7 @@
 {
   "name": "@you-renjun/dsh-session-radar",
-  "version": "0.9.4",
-  "description": "Session radar for the DSH Web GUI: every session grouped by workspace with running, completed and failed states, plus unread marks kept on the host so they agree across browsers.",
+  "version": "0.9.9",
+  "description": "DSH 会话雷达：按工作区归拢全部会话，标出运行中、已完成与失败，未读标记存在宿主端，多个浏览器看到的一致。 · Session radar for the DSH Web GUI, grouped by workspace.",
   "type": "module",
   "icon": "icon.svg",
   "exports": {
