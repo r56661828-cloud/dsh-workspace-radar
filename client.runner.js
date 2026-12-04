@@ -109,6 +109,15 @@ window.__ModuleLoader__.load({
       // walking rather than running. Values are the reference rig scaled up
       // so that at a 60px header the joints stay visibly separate.
       arm: 19,
+      // The gasping pose bends its elbows, so its arm is two bones rather
+      // than one. The pair is longer than `arm` on purpose: the shoulder sits
+      // 18-20 units from the knee when the spine folds, so two 12s leave
+      // enough slack for a real elbow bend. At the old single-bone length the
+      // arm was fully extended and the elbow angle collapsed to zero, which
+      // is exactly the stiff look this rig exists to avoid. `arm` still
+      // drives the running swing, which must stay a straight line.
+      upperArm: 12,
+      lowerArm: 12,
       thigh: 12.5,
       shin: 12.5,
       torso: 19,
@@ -343,21 +352,39 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * Arm aimed at a joint, for hands-on-knees.
+       * Two-bone IK: the arm solves to a point on the knee with a real elbow.
        *
-       * The angle is solved from the shoulder-to-knee vector, so the hand
-       * lands on the knee at every frame instead of approximately. A fixed
-       * angle was only ever right for one breath position and drifted off the
-       * knee as the pose moved.
+       * Ported from the reference rig's `solveTwoBone`. The law of cosines
+       * gives the elbow angle; the elbow is then placed off the
+       * shoulder->target line by the bend sign, so the two arms can throw
+       * their elbows outward instead of both collapsing inward.
+       *
+       * Returns the elbow as well as the hand, because the draw needs three
+       * points now: a straight shoulder->knee line was what made the old
+       * pose read as stiff rather than braced.
        */
-      const armTo = (targetX, targetY) => {
+      const armTo = (targetX, targetY, bend) => {
         const dx = targetX - shoulderX
         const dy = targetY - shoulderY
-        const len = Math.hypot(dx, dy) || 1
-        // Land the hand on the joint: clip the shoulder->knee distance to the
-        // arm length so a short arm stops short rather than overshooting.
-        const reach = Math.min(len, RUNNER_LIMB.arm * scale)
-        return { x: shoulderX + (dx / len) * reach, y: shoulderY + (dy / len) * reach }
+        const rawDistance = Math.hypot(dx, dy) || 1
+        const upper = RUNNER_LIMB.upperArm * scale
+        const lower = RUNNER_LIMB.lowerArm * scale
+        // Clamp inside the reachable band: at or beyond full extension the
+        // acos would go NaN and the elbow would fly off the figure.
+        const distance = Math.min(Math.max(rawDistance, Math.abs(upper - lower) + 0.001), upper + lower - 0.001)
+        const base = Math.atan2(dx, dy)
+        const offset = Math.acos(
+          Math.min(Math.max((upper * upper + distance * distance - lower * lower) / (2 * upper * distance), -1), 1),
+        )
+        const upperAngle = base + bend * offset
+        const elbowX = shoulderX + Math.sin(upperAngle) * upper
+        const elbowY = shoulderY + Math.cos(upperAngle) * upper
+        // Clip the hand to the actual reach so a short arm stops on the knee
+        // rather than overshooting past it.
+        const reach = Math.min(rawDistance, upper + lower)
+        const handX = shoulderX + (dx / rawDistance) * reach
+        const handY = shoulderY + (dy / rawDistance) * reach
+        return { elbowX, elbowY, x: handX, y: handY }
       }
 
       const line = (ax, ay, bx, by, colour, width, alpha) => {
@@ -375,9 +402,11 @@ window.__ModuleLoader__.load({
 
       const legF = limb(hipX, hipY, pose.legF)
       const legB = limb(hipX, hipY, pose.legB)
-      // Running swings the arms; gasping plants the hands on the knees.
-      const armFEnd = mode === 'gasp' ? armTo(legF.midX, legF.midY) : arm(pose.armF)
-      const armBEnd = mode === 'gasp' ? armTo(legB.midX, legB.midY) : arm(pose.armB)
+      // Running swings the arms; gasping plants the hands on the knees. The
+      // bend signs are opposite so the two elbows splay outward: solving both
+      // the same way folds them into the body and the pose goes slack.
+      const armFEnd = mode === 'gasp' ? armTo(legF.midX, legF.midY, -1) : arm(pose.armF)
+      const armBEnd = mode === 'gasp' ? armTo(legB.midX, legB.midY, 1) : arm(pose.armB)
 
       // Far limbs first, thinner and dimmer, so the near ones read as in front.
       // Widths are the 1.5/2.1/2.6 set raised by 40%: at 60px the default
@@ -386,7 +415,18 @@ window.__ModuleLoader__.load({
       const farW = 2.1
       line(hipX, hipY, legB.midX, legB.midY, farInk, farW, baseAlpha)
       line(legB.midX, legB.midY, legB.endX, legB.endY, farInk, farW, baseAlpha)
-      line(shoulderX, shoulderY, armBEnd.x, armBEnd.y, farInk, farW, baseAlpha)
+      // A gasping arm has an elbow; a swinging arm is one straight bone and
+      // reports none. One helper covers both so the two call sites below stay
+      // identical apart from ink and weight.
+      const drawArm = (end, colour, width) => {
+        if (typeof end.elbowX === 'number') {
+          line(shoulderX, shoulderY, end.elbowX, end.elbowY, colour, width, baseAlpha)
+          line(end.elbowX, end.elbowY, end.x, end.y, colour, width, baseAlpha)
+        } else {
+          line(shoulderX, shoulderY, end.x, end.y, colour, width, baseAlpha)
+        }
+      }
+      drawArm(armBEnd, farInk, farW)
 
       // Torso: the heaviest line, which is what holds the figure together.
       line(hipX, hipY, neckX, neckY, ink, 3.6, baseAlpha)
@@ -403,7 +443,7 @@ window.__ModuleLoader__.load({
       ctx.fill()
 
       // Near arm.
-      line(shoulderX, shoulderY, armFEnd.x, armFEnd.y, ink, 2.9, baseAlpha)
+      drawArm(armFEnd, ink, 2.9)
 
       // Sweat only when out of breath: two drops leaving the head, falling and
       // fading. At this alpha they register as effort, not as a particle show.
