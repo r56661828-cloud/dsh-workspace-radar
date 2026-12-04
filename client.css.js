@@ -166,9 +166,15 @@ window.__ModuleLoader__.load({
   gap: 5px;
   min-width: 0;
 }
+/* Label and glyph are one optical unit, so they are sized as a pair: a 14px
+   word next to a 12px mark reads as a mis-aligned icon, not a quiet one. */
+[data-dsh-session-radar] .sr-filter-head .sr-ig {
+  width: 14px;
+  height: 14px;
+}
 [data-dsh-session-radar] .sr-filter-label {
   overflow: hidden;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -948,6 +954,7 @@ window.__ModuleLoader__.load({
   flex: 1;
   min-width: 0;
   overflow: hidden;
+  font-size: 16px;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -960,9 +967,15 @@ window.__ModuleLoader__.load({
   align-items: center;
   min-width: 0;
   overflow: hidden;
-  font-size: 11px;
+  font-size: 14px;
   color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
+}
+/* The row glyph is the visual anchor of the titleline, so it tracks the 14px
+   metadata rather than the 12px it used to share with the header chips. */
+[data-dsh-session-radar] .sr-row .sr-ig {
+  width: 14px;
+  height: 14px;
 }
 [data-dsh-session-radar] .sr-row-status {
   flex: none;
