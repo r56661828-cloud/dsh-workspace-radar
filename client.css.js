@@ -166,12 +166,6 @@ window.__ModuleLoader__.load({
   gap: 5px;
   min-width: 0;
 }
-/* Label and glyph are one optical unit, so they are sized as a pair: a 14px
-   word next to a 12px mark reads as a mis-aligned icon, not a quiet one. */
-[data-dsh-session-radar] .sr-filter-head .sr-ig {
-  width: 14px;
-  height: 14px;
-}
 [data-dsh-session-radar] .sr-filter-label {
   overflow: hidden;
   font-size: 14px;
@@ -912,10 +906,15 @@ window.__ModuleLoader__.load({
 /* -- status glyphs --------------------------------------------------------- */
 /* One drawing per state, shared by the filter cards, the group headers and the
    rows (and the sidebar entry). Stroke-only SVG on a 16-unit grid, so the marks
-   stay crisp at 12 and 14px and inherit their colour from the host theme. */
+   stay crisp when scaled and inherit their colour from the host theme. */
+/* 16px is the house size for every status glyph. It is set on the base class,
+   not per call site, so the callers keep passing a size for the SVG attribute
+   (a valid standalone fallback) and the stylesheet still wins in the DOM. */
 [data-dsh-session-radar] .sr-ig {
   flex: none;
   display: block;
+  width: 16px;
+  height: 16px;
   overflow: visible;
   fill: none;
   stroke-linecap: round;
@@ -971,12 +970,6 @@ window.__ModuleLoader__.load({
   font-size: 14px;
   color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
-}
-/* The row glyph is the visual anchor of the titleline, so it tracks the 14px
-   metadata rather than the 12px it used to share with the header chips. */
-[data-dsh-session-radar] .sr-row .sr-ig {
-  width: 14px;
-  height: 14px;
 }
 [data-dsh-session-radar] .sr-row-status {
   flex: none;
