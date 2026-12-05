@@ -96,6 +96,21 @@ window.__ModuleLoader__.load({
   opacity: 0.55;
   cursor: default;
 }
+/* The close affordance is icon-only, so it is squared to the same height as
+   the text buttons beside it instead of shrinking to the glyph's 14px. */
+[data-dsh-session-radar] .sr-button.sr-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+[data-dsh-session-radar] .sr-button.sr-close:hover:not(:disabled) {
+  border-color: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-state-error-primary);
+}
 /* A failure banner belongs above everything, not wedged inside the header
    flex line where it wraps into the actions. */
 [data-dsh-session-radar] .sr-status {
@@ -965,6 +980,7 @@ window.__ModuleLoader__.load({
 [data-dsh-session-radar] .sr-row-meta {
   display: flex;
   align-items: center;
+  gap: 6px;
   min-width: 0;
   overflow: hidden;
   font-size: 14px;
@@ -974,9 +990,20 @@ window.__ModuleLoader__.load({
 [data-dsh-session-radar] .sr-row-status {
   flex: none;
 }
+/* The interpunct is drawn here rather than baked into the folder string so
+   that the flex gap, not a space character's width, controls the distance
+   from the status word. */
 [data-dsh-session-radar] .sr-row-folder {
+  display: inline-flex;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+[data-dsh-session-radar] .sr-row-folder::before {
+  content: '·';
+  flex: none;
+  margin-right: 6px;
+  opacity: 0.6;
 }
 [data-dsh-session-radar] .sr-unread-tag {
   flex: none;
@@ -1078,6 +1105,442 @@ window.__ModuleLoader__.load({
   [data-dsh-session-radar] .sr-group-chevron,
   [data-dsh-session-radar] .sr-group-shell .sr-row {
     transition: none;
+  }
+}
+
+/* ---- the floating second entry (conversation header) -------------------
+   This block lives outside the panel subtree on purpose: the launcher is
+   rendered into the conversation header, which the shell owns, so every rule
+   is scoped to the data-sr-launcher attribute and prefixed sr-lx-. Reusing
+   the panel selectors would style this entry from the panel's rules and
+   leave it naked whenever the panel is closed -- which is exactly when it
+   matters. */
+/* The header's utility row is a plain flex container whose last child is the
+   shell's own "..." button. The slot mount wrapping this entry is
+   display:contents, and "order" is ignored on a contents box, so the order has
+   to be carried by the mount itself -- the rule below reaches it through the
+   attribute the mount publishes. Source order alone would put the entry to the
+   LEFT of the menu, in the middle of the cluster. */
+[data-sr-launcher][data-sr-order] {
+  order: 1;
+}
+[data-sr-launcher] {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  --sr-lx-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --sr-lx-ink: var(--dsw-alias-label-primary);
+  --sr-lx-quiet: var(--dsw-alias-label-tertiary);
+  --sr-lx-tone: var(--dsw-alias-brand-primary);
+}
+/* The tone is resolved per row, not per card: a card that lists three live
+   statuses would otherwise paint all three figures the colour of its first
+   one, which is the single most misleading thing this entry could do. The
+   card-level attribute still drives the rail and the trigger glyph, because
+   those describe the whole entry rather than one line of it. */
+[data-sr-launcher][data-sr-tone='running'],
+[data-sr-launcher][data-sr-tone='unread'],
+[data-sr-launcher] [data-sr-row='running'],
+[data-sr-launcher] [data-sr-row='unread'] {
+  --sr-lx-tone: var(--dsw-alias-state-success-primary);
+}
+[data-sr-launcher][data-sr-tone='pending'],
+[data-sr-launcher] [data-sr-row='pending'] {
+  --sr-lx-tone: var(--dsw-alias-state-warn-primary);
+}
+/* The trigger is the shell's own 15px header control: no border, no fill of
+   its own until it is hovered, so it sits in that row as a sibling rather
+   than as a widget dropped into it. */
+[data-sr-launcher] .sr-lx-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+@media (hover: hover) {
+  [data-sr-launcher] .sr-lx-trigger:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--sr-lx-ink);
+  }
+}
+[data-sr-launcher] .sr-lx-trigger:focus-visible {
+  outline: 1px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+[data-sr-launcher][data-sr-open] .sr-lx-trigger {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--sr-lx-ink);
+}
+/* The live count, in the state's own colour. Quiet enough to ignore, exact
+   enough to answer "how many" without opening anything. */
+[data-sr-launcher] .sr-lx-count {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--sr-lx-tone);
+}
+/* A breathing halo behind the glyph: the one moving thing in a static header,
+   and the reason the entry is noticed at all. It sits under the icon, not
+   around the whole control, so it reads as the radar being live. */
+[data-sr-launcher] .sr-lx-blink {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+}
+[data-sr-launcher] .sr-lx-blink::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1px solid var(--sr-lx-tone);
+  opacity: 0;
+  animation: dsh-sr-lx-ping 2.6s var(--sr-lx-ease) infinite;
+}
+@keyframes dsh-sr-lx-ping {
+  0% { opacity: 0; transform: scale(0.55); }
+  18% { opacity: 0.55; }
+  70%, 100% { opacity: 0; transform: scale(1.35); }
+}
+/* The card. Absolutely positioned against the header control it belongs to,
+   anchored by its right edge so it never runs off the window, and opened with
+   scale + a short vertical drop from the control it grew out of. */
+[data-sr-launcher] .sr-lx-card {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 40;
+  width: 248px;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  padding: 10px 10px 9px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2));
+  color: var(--sr-lx-ink);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  box-shadow: var(--dsw-elevation-panel, 0 12px 32px rgba(0, 0, 0, 0.34));
+  backdrop-filter: var(--dsw-menu-backdrop-filter, none);
+  transform-origin: top right;
+  transition:
+    opacity 0.18s var(--sr-lx-ease),
+    transform 0.22s var(--sr-lx-ease);
+}
+[data-sr-launcher][data-sr-open] .sr-lx-card {
+  opacity: 1;
+  transform: none;
+}
+[data-sr-launcher]:not([data-sr-open]) .sr-lx-card {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-6px) scale(0.97);
+}
+/* A tone rail down the left edge: which state owns the card, in one glance,
+   without reading a word of it. */
+[data-sr-launcher] .sr-lx-card::before {
+  content: '';
+  position: absolute;
+  top: 12px;
+  bottom: 12px;
+  left: 0;
+  width: 2px;
+  border-radius: 0 2px 2px 0;
+  background: var(--sr-lx-card-tone, var(--sr-lx-tone));
+  box-shadow: 0 0 8px -1px var(--sr-lx-card-tone, var(--sr-lx-tone));
+}
+[data-sr-launcher][data-sr-tone='running'] .sr-lx-card,
+[data-sr-launcher][data-sr-tone='unread'] .sr-lx-card {
+  --sr-lx-card-tone: var(--dsw-alias-state-success-primary);
+}
+[data-sr-launcher][data-sr-tone='pending'] .sr-lx-card {
+  --sr-lx-card-tone: var(--dsw-alias-state-warn-primary);
+}
+[data-sr-launcher] .sr-lx-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+/* One line per live status: copy on the left, the figure on the right. The
+   row is a flex pair rather than a grid so a long status word truncates the
+   title instead of pushing the stage off the card. */
+[data-sr-launcher] .sr-lx-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 2px 4px 6px;
+  border-radius: 7px;
+}
+[data-sr-launcher] .sr-lx-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+[data-sr-launcher] .sr-lx-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 6px;
+}
+[data-sr-launcher] .sr-lx-title {
+  margin: 0;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+}
+/* The status word carries the tone; the title itself stays neutral, because a
+   coloured title would compete with the figures for attention. */
+[data-sr-launcher] .sr-lx-status {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--sr-lx-tone) 16%, transparent);
+  color: var(--sr-lx-tone);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+[data-sr-launcher] .sr-lx-meta {
+  margin: 2px 0 0;
+  padding-left: 6px;
+  color: var(--sr-lx-quiet);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+/* Head on the left, stage on the right: the figures get a fixed 74 x 56 slot
+   so a title that wraps cannot squash them out of shape. */
+[data-sr-launcher] .sr-lx-stage {
+  display: block;
+  flex: none;
+  width: 74px;
+  height: 56px;
+  margin-left: auto;
+  overflow: visible;
+}
+[data-sr-launcher] .sr-lx-stage .sr-lx-figure {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+/* The three figures. Each keeps its loops short and its travel small: 40px is
+   not enough room for a legible long animation, so the gait is implied by a
+   bob plus two swinging limbs rather than by a full stride cycle. */
+[data-sr-launcher] .sr-lx-runner {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: dsh-sr-lx-bob 0.82s ease-in-out infinite;
+}
+[data-sr-launcher] .sr-lx-leg-front {
+  transform-box: fill-box;
+  transform-origin: top center;
+  animation: dsh-sr-lx-stride 0.82s ease-in-out infinite;
+}
+[data-sr-launcher] .sr-lx-leg-back {
+  transform-box: fill-box;
+  transform-origin: top center;
+  animation: dsh-sr-lx-stride-back 0.82s ease-in-out infinite;
+}
+[data-sr-launcher] .sr-lx-arm-front {
+  transform-box: fill-box;
+  transform-origin: top left;
+  animation: dsh-sr-lx-arm 0.82s ease-in-out infinite;
+}
+[data-sr-launcher] .sr-lx-arm-back {
+  transform-box: fill-box;
+  transform-origin: top left;
+  animation: dsh-sr-lx-arm-back 0.82s ease-in-out infinite;
+}
+[data-sr-launcher] .sr-lx-speed {
+  transform-box: fill-box;
+  transform-origin: right center;
+  animation: dsh-sr-lx-speed 0.82s ease-in-out infinite;
+}
+[data-sr-launcher] .sr-lx-blower {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: dsh-sr-lx-lean 3.4s ease-in-out infinite;
+}
+[data-sr-launcher] .sr-lx-blown {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: dsh-sr-lx-blow 3.4s ease-out infinite;
+}
+[data-sr-launcher] .sr-lx-puff {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: dsh-sr-lx-puff 3.4s ease-out infinite;
+}
+[data-sr-launcher] .sr-lx-puff-b {
+  animation-delay: 0.28s;
+}
+[data-sr-launcher] .sr-lx-bow {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: dsh-sr-lx-wait 3.8s ease-in-out infinite;
+}
+[data-sr-launcher] .sr-lx-arm-out {
+  transform-box: fill-box;
+  transform-origin: left center;
+  animation: dsh-sr-lx-offer 3.8s ease-in-out infinite;
+}
+@keyframes dsh-sr-lx-bob {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  25% { transform: translateY(-1.6px) rotate(-2deg); }
+  50% { transform: translateY(0) rotate(0deg); }
+  75% { transform: translateY(-1.6px) rotate(2deg); }
+}
+@keyframes dsh-sr-lx-stride {
+  0%, 100% { transform: rotate(-16deg); }
+  50% { transform: rotate(18deg); }
+}
+@keyframes dsh-sr-lx-stride-back {
+  0%, 100% { transform: rotate(18deg); }
+  50% { transform: rotate(-16deg); }
+}
+@keyframes dsh-sr-lx-arm {
+  0%, 100% { transform: rotate(12deg); }
+  50% { transform: rotate(-14deg); }
+}
+@keyframes dsh-sr-lx-arm-back {
+  0%, 100% { transform: rotate(-14deg); }
+  50% { transform: rotate(12deg); }
+}
+@keyframes dsh-sr-lx-speed {
+  0%, 100% { opacity: 0.25; transform: scaleX(0.6); }
+  40% { opacity: 0.85; transform: scaleX(1); }
+}
+@keyframes dsh-sr-lx-lean {
+  0%, 100% { transform: rotate(0deg) translateY(0); }
+  30% { transform: rotate(-3deg) translateX(0.6px); }
+  55% { transform: rotate(-1deg) translateX(0.2px); }
+}
+/* The ring is born at the lips, not beside them: it starts at a third of its
+   size exactly on the mouth and grows outward, so the cycle has no seam. */
+@keyframes dsh-sr-lx-blow {
+  0%, 26% { opacity: 0; transform: translateX(-5.4px) scale(0.26); }
+  34% { opacity: 0.85; transform: translateX(-4.4px) scale(0.5); }
+  62% { opacity: 0.5; transform: translateX(1.2px) scale(1); }
+  92%, 100% { opacity: 0; transform: translateX(3.8px) scale(1.3); }
+}
+@keyframes dsh-sr-lx-puff {
+  0%, 28% { opacity: 0; transform: translateX(0) scale(0.4); }
+  40% { opacity: 0.9; transform: translateX(0.6px) scale(1); }
+  72%, 100% { opacity: 0; transform: translateX(4px) scale(0.7); }
+}
+@keyframes dsh-sr-lx-wait {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-0.8px); }
+}
+@keyframes dsh-sr-lx-offer {
+  0%, 100% { transform: rotate(0deg); }
+  45% { transform: rotate(-5deg); }
+  60% { transform: rotate(1.5deg); }
+}
+[data-sr-launcher] .sr-lx-stage .sr-lx-ground {
+  opacity: 0.3;
+}
+[data-sr-launcher] .sr-lx-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 7px 6px 1px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+[data-sr-launcher] .sr-lx-open {
+  flex: 1 1 auto;
+  padding: 5px 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--sr-lx-ink);
+  font: inherit;
+  font-size: 11px;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+[data-sr-launcher] .sr-lx-open:hover {
+  border-color: var(--sr-lx-tone);
+  color: var(--sr-lx-tone);
+}
+[data-sr-launcher] .sr-lx-open:focus-visible {
+  outline: 1px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+/* The card's own dismissal. A floating card that can only be closed by
+   clicking somewhere else feels stuck, so it carries the exit itself. */
+[data-sr-launcher] .sr-lx-dismiss {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--sr-lx-quiet);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+[data-sr-launcher] .sr-lx-dismiss:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--sr-lx-ink);
+}
+[data-sr-launcher] .sr-lx-dismiss:focus-visible {
+  outline: 1px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+/* Reduced motion: the card still opens and closes, it just arrives. The ping
+   stops entirely -- it is decoration, and decoration is what this preference
+   is about. */
+@media (prefers-reduced-motion: reduce) {
+  [data-sr-launcher] .sr-lx-card,
+  [data-sr-launcher] .sr-lx-trigger {
+    transition: none;
+  }
+  [data-sr-launcher] .sr-lx-blink::after {
+    animation: none;
+  }
+  /* The figures stop mid-gesture rather than disappearing: the card still has
+     to say which state it is in, and the stopped pose is that answer. */
+  [data-sr-launcher] .sr-lx-runner,
+  [data-sr-launcher] .sr-lx-leg-front,
+  [data-sr-launcher] .sr-lx-leg-back,
+  [data-sr-launcher] .sr-lx-arm-front,
+  [data-sr-launcher] .sr-lx-arm-back,
+  [data-sr-launcher] .sr-lx-speed,
+  [data-sr-launcher] .sr-lx-blower,
+  [data-sr-launcher] .sr-lx-blown,
+  [data-sr-launcher] .sr-lx-puff,
+  [data-sr-launcher] .sr-lx-bow,
+  [data-sr-launcher] .sr-lx-arm-out {
+    animation: none;
+  }
+  [data-sr-launcher] .sr-lx-blown {
+    opacity: 0.55;
   }
 }
 `

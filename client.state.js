@@ -58,6 +58,7 @@ window.__ModuleLoader__.load({
       'action.refreshBusy': '刷新中…',
       'action.refreshFailed': '刷新失败，请重试',
       'action.markAllRead': '全部标为已读',
+      'action.close': '关闭会话雷达',
       'summary.running': '进行中',
       'summary.subagents': '子代理',
       'summary.unread': '未读',
@@ -94,6 +95,11 @@ window.__ModuleLoader__.load({
       'time.minutes': '{n} 分钟前',
       'time.hours': '{n} 小时前',
       'time.days': '{n} 天前',
+      'launcher.title': '会话雷达',
+      'launcher.open': '会话雷达：{n} 项待关注，展开',
+      'launcher.sessions': '个会话',
+      'launcher.goto': '打开会话雷达',
+      'launcher.dismiss': '收起',
     })
 
     const EN = Object.freeze({
@@ -108,6 +114,7 @@ window.__ModuleLoader__.load({
       'action.refreshBusy': 'Refreshing…',
       'action.refreshFailed': 'Refresh failed, try again',
       'action.markAllRead': 'Mark all read',
+      'action.close': 'Close session radar',
       'summary.running': 'Running',
       'summary.subagents': 'Subagents',
       'summary.unread': 'Unread',
@@ -144,6 +151,11 @@ window.__ModuleLoader__.load({
       'time.minutes': '{n} min ago',
       'time.hours': '{n} h ago',
       'time.days': '{n} d ago',
+      'launcher.title': 'Session radar',
+      'launcher.open': 'Session radar: {n} needing attention, expand',
+      'launcher.sessions': 'sessions',
+      'launcher.goto': 'Open session radar',
+      'launcher.dismiss': 'Collapse',
     })
 
     /**

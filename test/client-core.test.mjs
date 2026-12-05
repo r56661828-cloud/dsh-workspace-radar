@@ -162,8 +162,9 @@ test('dictionaries: zh and en carry the same keys, including every {n} placehold
   const en = core.dictionaries.en
   const keys = Object.keys(zh).sort()
   assert.deepEqual(Object.keys(en).sort(), keys)
-  assert.equal(keys.length, 47)
+  assert.equal(keys.length, 53)
   assert.deepEqual(keys, [
+    'action.close',
     'action.markAllRead',
     'action.refresh',
     'action.refreshBusy',
@@ -184,6 +185,11 @@ test('dictionaries: zh and en carry the same keys, including every {n} placehold
     'group.newSession',
     'group.sessions',
     'group.ungrouped',
+    'launcher.dismiss',
+    'launcher.goto',
+    'launcher.open',
+    'launcher.sessions',
+    'launcher.title',
     'menu.failed',
     'menu.pending',
     'menu.running',
@@ -1170,7 +1176,7 @@ async function renderSidebarIcon({ rows = [], outcomes = {}, read = {}, statusEn
         return callback()
       },
       register(options, component) {
-        registered[options.name === 'main' ? 'main' : 'icon'] = component
+        registered[options.name === 'main' ? 'main' : (options.name === 'sidebar.panellist' ? 'icon' : options.name)] = component
         return () => {}
       },
     },
@@ -1378,7 +1384,7 @@ test('panel render smoke: workspace cards, failed dot, unread mark and actions',
         return callback()
       },
       register(options, component) {
-        registered[options.name === 'main' ? 'main' : 'icon'] = component
+        registered[options.name === 'main' ? 'main' : (options.name === 'sidebar.panellist' ? 'icon' : options.name)] = component
         return () => {}
       },
     },
@@ -1579,8 +1585,17 @@ test('panel render smoke: workspace cards, failed dot, unread mark and actions',
     // group shows one pill per state it actually has.
     assert.deepEqual(tagOnes(tree).sort(),
       ['danger', 'danger', 'quiet', 'quiet', 'quiet', 'success', 'warning'])
-    // A title equal to its path basename is not printed twice.
-    assert.equal(collected.text.filter(value => value === 'beta').length, 1)
+    // A title equal to its path basename is not printed twice in the header.
+    // The header is `sr-group-meta`; a session row's `sr-row-folder` is a
+    // different node and may legitimately repeat the name (w-beta's "Done
+    // task" row lives under /p/beta), so only header meta is counted here.
+    const headerMetas = findNodes(tree, node =>
+      node.props != null && node.props['data-sr-meta'] === 'w-beta')
+    assert.equal(headerMetas.length, 1)
+    for (const headerMeta of headerMetas) {
+      const headerText = collect(headerMeta).text.filter(value => value === 'beta')
+      assert.equal(headerText.length, 0)
+    }
     const text = collected.text.join('|')
     assert.match(text, /panel\.title/)
     assert.match(text, /summary\.failed/)
@@ -1595,6 +1610,27 @@ test('panel render smoke: workspace cards, failed dot, unread mark and actions',
     for (const cleanup of cleanups.reverse()) cleanup()
     globalThis.fetch = previousFetch
   }
+})
+
+test('launcher: present only while a status is live, and lists exactly those', () => {
+  // The show/hide rule is the feature: an entry with nothing to say does not
+  // exist, so the header keeps its usual controls until a session needs one.
+  assert.deepEqual(core.launcherActions({ running: 0, subagents: 0, unread: 0, pending: 0 }), [])
+  assert.deepEqual(core.launcherActions(undefined), [])
+  assert.deepEqual(core.launcherActions({}), [])
+
+  // Ranked the way the sidebar entry ranks them, and subagents fold into
+  // running here for the same reason they do there.
+  assert.deepEqual(core.launcherActions({ pending: 2, running: 1, unread: 3, subagents: 4 }), [
+    { status: 'pending', count: 2 },
+    { status: 'running', count: 5 },
+    { status: 'unread', count: 3 },
+  ])
+  assert.deepEqual(core.launcherActions({ unread: 2 }), [{ status: 'unread', count: 2 }])
+  assert.deepEqual(core.launcherActions({ subagents: 1 }), [{ status: 'running', count: 1 }])
+  // A failure the reader has not seen is unread; there is no separate row for
+  // it, because the card's job is "go look", not "here is every tally".
+  assert.deepEqual(core.launcherActions({ failed: 3, unreadFailed: 0, unread: 0 }), [])
 })
 
 test('apply: registers both seats with the shared panel id and releases everything', async () => {
@@ -1666,6 +1702,9 @@ test('apply: registers both seats with the shared panel id and releases everythi
     [
       ['sidebar.panellist', 'session-radar', 30, 'function'],
       ['main', 'session-radar', null, 'function'],
+      // The floating second entry: same plugin, a seat in the conversation
+      // header's utility row (the `...` menu's own row), ordered after it.
+      ['conversation.session.header.utilities', 'session-radar-launcher', 10, 'function'],
     ],
   )
   assert.deepEqual(

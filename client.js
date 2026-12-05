@@ -55,6 +55,7 @@ window.__ModuleLoader__.load({
       h,
       relativeTime: primitives.relativeTime,
       TextShimmer: primitives.TextShimmer,
+      IconClose: primitives.IconCloseOutlineMedium,
     }
     window.__DSH_RADAR_ENV__ = env
 
@@ -68,6 +69,10 @@ window.__ModuleLoader__.load({
     // State-layer constants and functions, bound to their original names.
     const PANEL_ID = state.PANEL_ID
     const PANEL_ORDER = state.PANEL_ORDER
+    /** Order of the floating entry inside the header's utility row. Kept high
+     *  so it renders after the shell's own `...` button, which is that row's
+     *  last child and has no order of its own. */
+    const LAUNCHER_ORDER = 10
     const NS = state.NS
     const STATE_URL = state.STATE_URL
     const READ_URL = state.READ_URL
@@ -125,6 +130,7 @@ window.__ModuleLoader__.load({
     const useStore = glyphs.useStore
     const TextShimmer = env.TextShimmer
     const relativeTime = env.relativeTime
+    const IconClose = env.IconClose
     const EMPTY_STATUS = glyphs.EMPTY_STATUS
     const useLiveStatus = glyphs.useLiveStatus
     const useRadarData = glyphs.useRadarData
@@ -144,6 +150,37 @@ window.__ModuleLoader__.load({
     const runnerPose = runner.runnerPose
     const RunnerCanvas = runner.RunnerCanvas
     const FightCanvas = runner.FightCanvas
+
+    // Launcher layer (second entry).
+    const launcherFigure = glyphs.launcherFigure
+    const launcherGlyph = glyphs.launcherGlyph
+
+    /** Actions the floating card offers; only non-empty ones are rendered.
+     *  Ordered by urgency, which is the sidebar entry's own ranking: a session
+     *  waiting for the reader outranks one that is merely busy. */
+    const LAUNCHER_ACTIONS = ['pending', 'running', 'unread']
+
+    /**
+     * Which statuses the floating entry has something to report, in the order
+     * the sidebar entry ranks them.
+     *
+     * This is the whole show/hide rule: an entry with nothing to say is not
+     * rendered at all, so the header keeps its usual control count until a
+     * session actually needs attention. Subagents fold into running here for
+     * the same reason they do on the sidebar entry -- the entry is a summary.
+     * @param counts - the model's global counts, possibly absent.
+     * @returns `['pending', 'running', 'unread']` filtered to the live ones.
+     */
+    function launcherActions(counts) {
+      const value = isRecord(counts) ? counts : {}
+      const pending = Number(value.pending) || 0
+      const running = (Number(value.running) || 0) + (Number(value.subagents) || 0)
+      const unread = Number(value.unread) || 0
+      const order = { pending, running, unread }
+      return LAUNCHER_ACTIONS
+        .filter(status => (order[status] || 0) > 0)
+        .map(status => ({ status, count: order[status] }))
+    }
 
     function contextMenuService(ctx) {
       try {
@@ -392,9 +429,14 @@ window.__ModuleLoader__.load({
           // status.subagent already says "Subagent running"; the dot uses the
           // same hollow green ring as the shell for this separate state.
           const statusLabel = t('status.' + status)
+          // The separator is CSS (`.sr-row-folder::before`), not a literal
+          // leading " · ": in the string it sat flush against the status word
+          // and read as a stray dot stuck to the last character. As a
+          // pseudo-element the gap belongs to the flex row, so the status
+          // word, the dot and the folder each keep their own space.
           const meta = h('span', { className: 'sr-row-meta' },
             h('span', { className: 'sr-row-status is-' + status }, statusLabel),
-            folder === '' ? null : h('span', { className: 'sr-row-folder' }, ' · ' + folder),
+            folder === '' ? null : h('span', { className: 'sr-row-folder' }, folder),
           )
           const updatedAt = Number(row.updatedAt)
           const timeTitle = Number.isFinite(updatedAt) ? new Date(updatedAt).toLocaleString() : ''
@@ -798,6 +840,18 @@ window.__ModuleLoader__.load({
 
         const scenes = cardScenes(model.counts)
         const loading = !read.loaded && isRecord(list) && list.phase === 'pending' && model.groups.length === 0
+        // Closing is the shell's own navigation, not plugin local state:
+        // `layout.selectPanel(null)` is exactly what `clearMain()` in the
+        // workspace layer calls to return the main area to the session view,
+        // so the sidebar selection, the breadcrumb and the layout all unwind
+        // the same way they do for a panel the shell opened itself.
+        const closePanel = () => {
+          try {
+            ctx.layout.selectPanel(null)
+          } catch (error) {
+            console.warn('[session-radar] failed to close the panel', error)
+          }
+        }
 
         return h('div', { 'data-dsh-session-radar': '' },
           h('style', null, CSS),
@@ -826,6 +880,14 @@ window.__ModuleLoader__.load({
                   className: 'sr-button',
                   onClick: markAllRead,
                 }, t('action.markAllRead')),
+              h('button', {
+                type: 'button',
+                className: 'sr-button sr-close',
+                title: t('action.close'),
+                'aria-label': t('action.close'),
+                'data-sr-close': '',
+                onClick: closePanel,
+              }, h(IconClose, { size: 14 })),
             ),
           ),
           h('div', { className: 'sr-filters' },
@@ -924,6 +986,142 @@ window.__ModuleLoader__.load({
         )
       })
       return SessionRadarPanel
+    }
+
+    /**
+     * The floating second entry.
+     *
+     * A stick figure and a count hang under the conversation header's own
+     * controls, at the right end of that row, and open a compact card into the
+     * page when there is anything to report. It exists for the one case the
+     * sidebar row cannot serve: the reader is inside a session with the left
+     * sidebar collapsed, so the row that carries this information is not on
+     * screen.
+     *
+     * Nothing renders when every status is empty. That is the whole pricing
+     * rule: absent until it has a reason to be there.
+     * @param store - the client ledger mirror.
+     * @param ctx - client root context.
+     * @param t - namespace-bound translate function.
+     * @returns a memoized entry component.
+     */
+    function makeLauncher(store, ctx, t) {
+      const SessionRadarLauncher = React.memo(function SessionRadarLauncher() {
+        const { model } = useRadarData(store, ctx, undefined)
+        const actions = launcherActions(model.counts)
+        const [open, setOpen] = React.useState(false)
+        const rootRef = React.useRef(null)
+
+        // The entry can lose its last reason while the card is open (a session
+        // finishes, the last unread is read elsewhere). Leaving the card up
+        // would be a box describing a state that no longer exists.
+        const empty = actions.length === 0
+        React.useEffect(() => {
+          if (empty && open) setOpen(false)
+        }, [empty, open])
+
+        // Dismissal is the host's own gesture, not a bespoke listener: a
+        // pointerdown anywhere outside the root, or Escape, closes the card.
+        // Registered only while it is open so an idle header carries no
+        // global listener.
+        React.useEffect(() => {
+          if (!open) return undefined
+          const onPointerDown = event => {
+            const root = rootRef.current
+            if (root === null) return
+            if (typeof root.contains === 'function' && root.contains(event.target)) return
+            setOpen(false)
+          }
+          const onKeyDown = event => {
+            if (event.key === 'Escape') setOpen(false)
+          }
+          document.addEventListener('pointerdown', onPointerDown, true)
+          document.addEventListener('keydown', onKeyDown)
+          return () => {
+            document.removeEventListener('pointerdown', onPointerDown, true)
+            document.removeEventListener('keydown', onKeyDown)
+          }
+        }, [open])
+
+        if (empty) return null
+
+        const primary = actions[0]
+        const total = actions.reduce((sum, item) => sum + item.count, 0)
+        const openPanel = () => {
+          try {
+            ctx.layout.selectPanel(PANEL_ID)
+          } catch (error) {
+            console.warn('[session-radar] failed to open the panel', error)
+          }
+          setOpen(false)
+        }
+        // The card lists the statuses that are live, each with the figure it
+        // would draw on the panel's own card. One line per status, ranked the
+        // same way the sidebar entry ranks them, so the two never disagree.
+        const rows = actions.map(action => h('div', {
+          key: action.status,
+          className: 'sr-lx-row',
+          'data-sr-row': action.status,
+        },
+          h('div', { className: 'sr-lx-copy' },
+            h('div', { className: 'sr-lx-head' },
+              h('span', { className: 'sr-lx-status' }, t('menu.' + action.status)),
+              h('span', { className: 'sr-lx-title' }, t('status.' + action.status)),
+            ),
+            h('p', { className: 'sr-lx-meta' }, String(action.count) + ' ' + t('launcher.sessions')),
+          ),
+          launcherFigure(action.status),
+        ))
+
+        return h('div', {
+          ref: rootRef,
+          'data-sr-launcher': '',
+          // The slot mount around this entry is display:contents, so the flex
+          // item that owns `order` is this div. Without the order it renders
+          // before the shell's own "..." button, i.e. in the middle of the
+          // header cluster instead of at its right end.
+          'data-sr-order': '',
+          'data-sr-tone': primary.status,
+          'data-sr-open': open ? '' : undefined,
+        },
+          h('button', {
+            type: 'button',
+            className: 'sr-lx-trigger',
+            'aria-haspopup': 'dialog',
+            'aria-expanded': open ? 'true' : 'false',
+            'aria-label': t('launcher.open', { n: String(total) }),
+            title: t('launcher.open', { n: String(total) }),
+            onClick: () => setOpen(value => !value),
+          },
+            h('span', { className: 'sr-lx-blink' }, launcherGlyph(15)),
+            h('span', { className: 'sr-lx-count' }, String(total)),
+          ),
+          h('div', {
+            className: 'sr-lx-card',
+            role: 'dialog',
+            'aria-label': t('launcher.title'),
+          },
+            h('div', { className: 'sr-lx-body' }, rows),
+            h('div', { className: 'sr-lx-foot' },
+              h('button', {
+                type: 'button',
+                className: 'sr-lx-open',
+                'data-sr-launcher-open': '',
+                onClick: openPanel,
+              }, t('launcher.goto')),
+              h('button', {
+                type: 'button',
+                className: 'sr-lx-dismiss',
+                'data-sr-launcher-dismiss': '',
+                'aria-label': t('launcher.dismiss'),
+                title: t('launcher.dismiss'),
+                onClick: () => setOpen(false),
+              }, h(IconClose, { size: 12 })),
+            ),
+          ),
+        )
+      })
+      return SessionRadarLauncher
     }
 
     // Build the plugin surface the runtime mounts. A function so the test
@@ -1051,6 +1249,30 @@ window.__ModuleLoader__.load({
 
         const Icon = makeIcon(store, ctx, onMenuStatus)
         const Panel = makePanel(store, ctx, t)
+        const Launcher = makeLauncher(store, ctx, t)
+
+        // The stylesheet is normally rendered as a <style> inside the panel's
+        // own subtree. The floating entry lives in the conversation header,
+        // which the shell owns and which stays mounted while the panel is
+        // closed -- so it needs the rules present in <head>, not in a subtree
+        // it is not part of. Same sheet, one document-level copy, removed with
+        // the plugin.
+        ctx.effect(() => {
+          if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+            return () => {}
+          }
+          const marker = 'data-sr-launcher-css'
+          const existing = document.querySelector('style[' + marker + ']')
+          if (existing !== null) return () => {}
+          const tag = document.createElement('style')
+          tag.setAttribute(marker, '')
+          tag.setAttribute('data-plugin', NS)
+          tag.textContent = CSS
+          document.head.appendChild(tag)
+          return () => {
+            if (tag.parentNode !== null) tag.parentNode.removeChild(tag)
+          }
+        }, 'session-radar: launcher stylesheet')
 
         ctx.effect(() => {
           const offs = []
@@ -1095,6 +1317,20 @@ window.__ModuleLoader__.load({
             key: PANEL_ID,
           }, Panel))
 
+          // The floating second entry rides the conversation header's utility
+          // row -- the `...` menu's own row. The corner seat is single-kind and
+          // already owned by the sidebar-toggle button, so it cannot host us.
+          // That row is a plain flex container and the shell's `...` button is
+          // its last child, which is why the entry carries a positive `order`
+          // in the stylesheet: source order alone would put it to the LEFT of
+          // the menu instead of at the right end of the cluster.
+          safeInject('conversation.session.header.utilities', () => ctx.slots.register({
+            name: 'conversation.session.header.utilities',
+            id: 'session-radar-launcher',
+            order: LAUNCHER_ORDER,
+            locale: NS,
+          }, Launcher))
+
           return () => {
             for (const dispose of disposers.splice(0)) {
               try {
@@ -1126,6 +1362,8 @@ window.__ModuleLoader__.load({
         badgeTone: state.badgeTone,
         menuStatusOf: state.menuStatusOf,
         menuLabelText: state.menuLabelText,
+        launcherActions,
+        makeLauncher,
         cardScenes: runner.cardScenes,
         cardArt: runner.cardArt,
         formatRelative: state.formatRelative,

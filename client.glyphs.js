@@ -340,6 +340,174 @@ window.__ModuleLoader__.load({
       return SessionRadarIcon
     }
 
+    // ---- the floating second entry's figures ----------------------------
+    // Three stick figures, drawn on one 40x40 stage with the ground at y=37.
+    // They are the card scenes' cast at a smaller size and a different job:
+    // the scenes are decorative, these three have to be readable at 40px, so
+    // each one states a single verb -- run, blow, bow -- and nothing else.
+    // Only transform/opacity animate, on `transform-box: fill-box` anchors, so
+    // the movement never touches layout.
+    /** Stroke colour of the stage; the tone comes from the card's CSS variable. */
+    const LX_INK = 'var(--sr-lx-tone)'
+
+    /** The ground line every figure stands on, drawn once per stage. */
+    function launcherGround() {
+      return h('path', {
+        key: 'ground',
+        className: 'sr-lx-ground',
+        d: 'M4 37H36',
+        stroke: LX_INK,
+        strokeWidth: 1,
+        strokeLinecap: 'round',
+      })
+    }
+
+    /**
+     * 进行中: a runner mid-stride.
+     *
+     * The gait is carried by two things only -- a body that bobs and a hip
+     * that tips forward -- because a full leg cycle cannot be drawn inside
+     * 40px without turning into a scribble. The single front leg reaches, the
+     * back leg trails, and the shins are drawn as one stroke each: a knee
+     * bend on a figure this size reads as a crutch, not as a stride.
+     */
+    function launcherRunnerFigure() {
+      return h('g', {
+        key: 'runner',
+        className: 'sr-lx-runner',
+        stroke: LX_INK,
+        strokeWidth: 2,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        fill: 'none',
+      },
+        h('circle', { key: 'head', cx: 24.4, cy: 10.6, r: 3.1 }),
+        // Torso leaning forward: a runner is not a standing figure in motion.
+        h('path', { key: 'spine', d: 'M23.2 16 20.4 25.4' }),
+        h('path', { key: 'arm-front', className: 'sr-lx-arm-front', d: 'M22.6 18.4 27.4 14.8' }),
+        h('path', { key: 'arm-back', className: 'sr-lx-arm-back', d: 'M22.6 18.4 16.8 21.6' }),
+        h('path', { key: 'leg-front', className: 'sr-lx-leg-front', d: 'M20.4 25.4 27 34.4' }),
+        h('path', { key: 'foot-front', className: 'sr-lx-leg-front', d: 'M27 34.4H28.6' }),
+        h('path', { key: 'leg-back', className: 'sr-lx-leg-back', d: 'M20.4 25.4 13.4 31.2' }),
+        h('path', { key: 'foot-back', className: 'sr-lx-leg-back', d: 'M13.4 31.2 12.4 34.6' }),
+        // Speed lines behind the figure, unevenly spaced: evenly spaced lines
+        // read as a comb rather than as motion.
+        h('path', { key: 'speed-a', className: 'sr-lx-speed', d: 'M8.6 20H13.4', opacity: 0.7 }),
+        h('path', { key: 'speed-b', className: 'sr-lx-speed', d: 'M6.4 25.6H11', opacity: 0.45 }),
+      )
+    }
+
+    /**
+     * 未读: a figure blowing a smoke ring.
+     *
+     * The ring IS the unread count -- it leaves the mouth, swells and thins,
+     * which is what a notification does: it waits a moment and then goes. It
+     * starts life as a dot at the lips rather than appearing at full size
+     * beside the head, so the loop has no seam and reads as one breath.
+     */
+    function launcherBlowerFigure() {
+      return h('g', {
+        key: 'blower',
+        className: 'sr-lx-blower',
+        stroke: LX_INK,
+        strokeWidth: 2,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        fill: 'none',
+      },
+        h('circle', { key: 'head', cx: 12.4, cy: 11.4, r: 3.1 }),
+        h('path', { key: 'spine', d: 'M12.4 15V25' }),
+        // The arm reaches out and down, clear of both the mouth and the ring's
+        // path: an arm drawn level with the lips puts a stroke through the ring
+        // the figure is blowing, and the two shapes then read as one blob.
+        h('path', { key: 'arm', d: 'M12.6 18.8 17.4 21.2' }),
+        h('path', { key: 'leg-a', d: 'M12.4 25 9.6 34.4' }),
+        h('path', { key: 'leg-b', d: 'M12.4 25 15.2 34.4' }),
+        // The ring leaves the lips (x 16.4) and travels right, never touching
+        // the head: at 40px an overlapping pair of circles has no reading.
+        h('g', { key: 'ring', className: 'sr-lx-blown', stroke: LX_INK, fill: 'none' },
+          h('circle', { cx: 24.6, cy: 11.4, r: 3 }),
+        ),
+        h('circle', { key: 'puff-a', className: 'sr-lx-puff', cx: 16.6, cy: 11.4, r: 1, fill: LX_INK, stroke: 'none' }),
+        h('circle', { key: 'puff-b', className: 'sr-lx-puff sr-lx-puff-b', cx: 17.6, cy: 9.4, r: 0.7, fill: LX_INK, stroke: 'none' }),
+      )
+    }
+
+    /**
+     * 待确认: a figure bent at the waist, one hand out, waiting to be handed
+     * something. The whole figure sways once per loop -- a figure standing
+     * perfectly still at 40px reads as an icon, not as someone waiting.
+     */
+    function launcherBowFigure() {
+      return h('g', {
+        key: 'bow',
+        className: 'sr-lx-bow',
+        stroke: LX_INK,
+        strokeWidth: 2,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        fill: 'none',
+      },
+        h('circle', { key: 'head', cx: 25, cy: 15, r: 3.1 }),
+        h('path', { key: 'spine', d: 'M23.4 17.8 18.4 24.4' }),
+        h('path', { key: 'hip', d: 'M18.4 24.4 17.6 26.6' }),
+        h('path', { key: 'leg-a', d: 'M17.6 26.6 14.4 37' }),
+        h('path', { key: 'leg-b', d: 'M17.6 26.6 21.4 37' }),
+        h('path', { key: 'arm-out', className: 'sr-lx-arm-out', d: 'M21.6 20.4 28.6 21.4' }),
+        h('path', { key: 'arm-down', d: 'M21.6 20.4 19.4 26.2' }),
+        // The thing being waited for: a small open palm, drawn as a bracket.
+        h('path', { key: 'palm', d: 'M28.6 19.6V23.2', opacity: 0.85 }),
+        h('path', { key: 'palm-lip', d: 'M28.6 23.2H30.6', opacity: 0.85 }),
+      )
+    }
+
+    /**
+     * One figure for the floating entry's stage.
+     * @param tone - `running` / `unread` / `pending`.
+     * @returns the figure element, or null for an unknown tone.
+     */
+    function launcherFigure(tone) {
+      const figure = tone === 'running'
+        ? launcherRunnerFigure()
+        : (tone === 'unread' ? launcherBlowerFigure() : (tone === 'pending' ? launcherBowFigure() : null))
+      if (figure === null) return null
+      return h('svg', {
+        className: 'sr-lx-stage',
+        viewBox: '0 0 40 40',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 2,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        focusable: 'false',
+        'data-sr-figure': tone,
+      },
+        launcherGround(),
+        figure,
+      )
+    }
+
+    /** The entry's own glyph, sized for the shell's 15px header controls. */
+    function launcherGlyph(size) {
+      return h('svg', {
+        viewBox: '0 0 16 16',
+        width: size,
+        height: size,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.3,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        focusable: 'false',
+      },
+        h('circle', { key: 'ring', cx: 8, cy: 8, r: 5.4 }),
+        h('path', { key: 'sweep', d: 'M8 8 11.6 4.4' }),
+        h('circle', { key: 'center', cx: 8, cy: 8, r: 1.1, fill: 'currentColor', stroke: 'none' }),
+      )
+    }
+
     return {
       useStore,
       EMPTY_STATUS,
@@ -353,6 +521,8 @@ window.__ModuleLoader__.load({
       gripGlyph,
       statusGlyph,
       makeIcon,
+      launcherFigure,
+      launcherGlyph,
     }
   },
 })
