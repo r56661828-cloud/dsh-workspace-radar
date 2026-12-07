@@ -326,6 +326,18 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * A hook-shaped no-op standing in for the shell's `useSessionStatus`.
+     *
+     * React's rule is about the ORDER of calls, not which function is called:
+     * one call happens at this position on every render either way, so
+     * substituting a function that returns the empty map keeps the hook count
+     * stable while the real prop is still missing.
+     */
+    function useEmptyStatusMap() {
+      return EMPTY_STATUS
+    }
+
     function contextMenuService(ctx) {
       try {
         if (ctx !== null && typeof ctx === 'object' && typeof ctx.get === 'function') {
@@ -1165,7 +1177,18 @@ window.__ModuleLoader__.load({
         const list = useStore(ctx.sessions.list)
         const workspaces = useStore(ctx.workspaces.list)
         const read = useStore(store)
-        const statusMap = EMPTY_STATUS
+        // The shell's live session status, so "waiting for you" can be told
+        // apart from "busy". Without it `pendingOf` has nothing to read and
+        // every pending session is announced as merely running -- the panel
+        // said 待确认 while the card said 进行中.
+        //
+        // Called unconditionally: the prop may be absent on the first render
+        // and present later, and a conditional call would change the hook
+        // count mid-life (React #321).
+        const statusHook = props && typeof props.useSessionStatus === 'function'
+          ? props.useSessionStatus
+          : useEmptyStatusMap
+        const statusMap = statusHook(snapshot => snapshot) || EMPTY_STATUS
         const [expanded, setExpanded] = React.useState(false)
 
         // The radar panel owns the main area => the reader is already looking

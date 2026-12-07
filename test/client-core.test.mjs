@@ -1844,6 +1844,58 @@ test('notifyDeck: labels stay unique even when workspace and day also collide', 
   for (const suffix of suffixes) assert.ok(!suffix.includes('ontology-data'), 'redundant folder omitted: ' + suffix)
 })
 
+test('deck render: the shell status stream turns "running" into "waiting on you"', async () => {
+  // The panel read 待确认 while the card read 进行中: the deck had dropped the
+  // shell's live status stream to dodge a hook-order crash, so `pendingOf` saw
+  // nothing and every pending session looked merely busy.
+  const previousFetch = globalThis.fetch
+  const rows = [
+    // The catalog says "busy"; only the live stream knows it is really waiting.
+    { id: 'waiting', displayTitle: 'Waiting', updatedAt: NOW - 100, cwd: '/p/w', running: true },
+  ]
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({ version: 1, baseline: NOW - 10_000, read: {}, outcomes: {} }),
+  })
+  const registered = {}
+  const cleanups = []
+  const ctx = {
+    effect(fn) { const c = fn(); if (typeof c === 'function') cleanups.push(c); return c },
+    locale: { bind: () => key => key, register: () => () => {} },
+    sessions: {
+      list: {
+        getSnapshot: () => ({ ids: ['waiting'], byId: { waiting: rows[0] }, phase: 'ready' }),
+        subscribe: () => () => {},
+      },
+      refresh: async () => {},
+    },
+    workspaces: { list: { getSnapshot: () => ({ items: [], archivedSessionIds: [], pinnedSessionIds: [] }), subscribe: () => () => {} } },
+    layout: { panelInfo: { getSnapshot: () => ({ activePanelId: null }), subscribe: () => () => {} } },
+    uiWorkspace: { openSession() {} },
+    slots: { inject: (_n, cb) => cb(), register(o, c) { registered[o.name] = c; return () => {} } },
+  }
+
+  try {
+    await api.apply(ctx)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const deck = registered['conversation.session.header.utilities']
+    const statusMap = new Map([['waiting', { running: true, pendingInteraction: { kind: 'question' } }]])
+    const tree = renderWithHooks(deck, { useSessionStatus: selector => selector(statusMap) })
+    const isNotice = node => node.props != null && typeof node.props['data-sr-notice'] === 'string'
+    const card = findNodes(tree, isNotice)[0]
+    assert.equal(card.props['data-sr-status'], 'pending')
+    // Without the stream the same session is misreported as merely running --
+    // the exact wrong badge the panel caught. Keeping this assertion documents
+    // what the stream buys and stops anyone dropping it again.
+    const bare = renderWithHooks(deck, {})
+    const bareCard = findNodes(bare, isNotice)[0]
+    assert.equal(bareCard.props['data-sr-status'], 'running')
+  } finally {
+    for (const cleanup of cleanups.reverse()) cleanup()
+    globalThis.fetch = previousFetch
+  }
+})
+
 test('deck geometry constants match the measured DSH header', () => {
   // These are the numbers the deck falls back to when it cannot measure the
   // conversation header. They are asserted here so a DSH upgrade that changes
