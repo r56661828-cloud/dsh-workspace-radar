@@ -1,0 +1,76 @@
+# 插槽组件的坑（1.2.0 踩过的）
+
+这份笔记记录开发 1.2.0 通知卡时真实撞到的失败，以及每条的确诊手段。
+它们都不在文档里，只能靠撞。
+
+## 1. 插槽渲染失败是静默的
+
+shell 的 `SlotErrorBoundary` 捕获异常后只渲染：
+
+```html
+<div data-slot-error="conversation.session.header.utilities"></div>
+```
+
+空的，没有 message，控制台也没有一行。表现就是「组件不渲染」，可以盲猜几小时。
+
+**确诊手段**：在入口 `client.js` 顶部临时挂钩子，再刷新页面读回来：
+
+```js
+window.__ERRS__ = []
+const orig = console.error
+console.error = (...a) => {
+  window.__ERRS__.push(a.map(x => (x && x.stack) || String(x)).join(' '))
+  return orig.apply(this, a)
+}
+```
+
+`componentDidCatch` 会走 `console.error`，所以这样能拿到完整堆栈。查完记得删。
+
+## 2. `shell.overlay` 不能挂数据驱动的 UI
+
+`shell.overlay` 是 `{ kind: 'list', scope: 'root' }`，在应用启动早期、会话目录就绪
+**之前**渲染。它拿到的 `sessions.list` 快照是空的，而且之后不再更新——实测
+`ids.length === 0` 且 6 秒不变。
+
+会话页头的 `conversation.session.header.utilities` 是 session 作用域，渲染时目录
+已就绪。需要常驻浮动的 UI 挂在它上面，再用 `position: fixed` 自己定位，页头
+不会因此多占布局。
+
+## 3. hook 数量必须恒定（React #321）
+
+错误原文：`Rendered more hooks than during the previous render`。
+
+两个来源：
+
+- **`useRadarData` 有条件 hook**：它内部 `hook === null ? EMPTY : hook(...)`，
+  而 `props.useSessionStatus` 只在 session 作用域插槽里有。换插槽就换 hook 数。
+  通知卡不需要实时状态流，直接读 `ctx.sessions.list` 和 ledger store。
+- **`useStore(ctx.layout.panelInfo)`**：`layout` 可能解析不到。改成
+  `useEffect` 里 `subscribe` + `useState` 镜像，hook 数恒定。
+
+**确诊手段**：在组件里写 `window.__STEP__ = 'enter' / 'data' / ...` 序列标记，
+看它停在哪一步；再对可疑调用套 `try/catch` 把 message 存到 window。
+
+## 4. `formatRelative(ts, now, t)` 三个参数
+
+少传第三个会直接 `TypeError: t is not a function`，而它发生在 deck 构建阶段，
+表现同样是「插槽静默不渲染」。纯函数测试没抓到，因为测试也没传。
+
+## 5. 纯函数测试抓不到插槽组件
+
+`notifyDeck` 的测试全绿，组件却根本渲染不出来。补了真实渲染测试
+（`test/client-core.test.mjs` 里的 `renderWithHooks`）：mini hook 运行器跑
+effect、应用 setState 后重渲染，并校验**每次渲染的 hook 数量与上次一致**，
+不等就抛错模拟 #321。上面第 3 条就是它抓到的。
+
+## 6. 截断会吃掉区分信息
+
+标题重复时补的区分后缀如果拼进标题字符串，会被 `text-overflow: ellipsis`
+截掉——等于没补。后缀必须是**独立的、不可收缩的**元素，排在不截断的位置。
+当前实现：后缀排在状态标签之后，标题独占一行。
+
+## 7. `git checkout <file>` 会清空未提交改动
+
+调试到一半执行它「回滚一小处」，整个文件的当天改动全部退回上次提交。
+`git checkout .` / `git restore` 同理。调试期只用精确 `edit`，需要备份就
+`cp` 或 `git stash`。

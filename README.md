@@ -74,3 +74,7 @@ node --test test/*.test.mjs   # host 与 client 核心逻辑的单测
 ## 发版
 
 上架 dsh-market 的剩余步骤（GitHub 镜像、topic、awesome-dsh-plugin PR、npm 可选）见 [PUBLISHING.md](./PUBLISHING.md)。
+
+## 开发笔记
+
+- [插槽组件的坑](docs/slot-pitfalls.md)：静默失败的插槽渲染、`shell.overlay` 的时序陷阱、hook 数量与 React #321、以及为什么纯函数测试抓不到这些。
