@@ -366,7 +366,9 @@ window.__ModuleLoader__.load({
       headR: 13, neck: 8, torso: 46, shoulderAt: 0.8,
       upper: 23, fore: 23, arm: 46, thigh: 26, shin: 26,
     }
-    const LX_RIGF = { shoulderW: 15, hipW: 8, sitThigh: 0.5 }
+    // 16.5 against a 13 head radius: the clavicle has to read as wider than
+    // the skull, which the reference's 15/13 does not quite manage at 40px.
+    const LX_RIGF = { shoulderW: 16.5, hipW: 8, sitThigh: 0.5 }
     /** Seated legs: thighs point at the camera and are foreshortened by half. */
     const LX_SIT = { legR: [14, -2], legL: [-14, 2] }
     /** Seat height is measured from the skeleton, not chosen. */
@@ -558,6 +560,7 @@ window.__ModuleLoader__.load({
         ? 'sr-lx-writing'
         : (tone === 'pending' ? 'sr-lx-raising' : 'sr-lx-propping')
       const extras = []
+      const statics = []
       if (tone === 'running') {
         const d = lxDir(LX_PEN.angle)
         extras.push(h('path', {
@@ -576,7 +579,7 @@ window.__ModuleLoader__.load({
         // A drawn "?" cannot survive 40px: at 6px tall its counter closes up and
         // it reads as a lightbulb. Type is designed for that size, so the mark
         // is a glyph, in the reference's amber.
-        extras.push(h('text', {
+        statics.push(h('text', {
           key: 'ask',
           className: 'sr-lx-ask',
           x: r2(sk.head.x - 26),
@@ -588,7 +591,7 @@ window.__ModuleLoader__.load({
         }, '?'))
         // The pen is put down while the hand is up -- same desk, second pose.
         const lying = lxDir(78)
-        extras.push(h('path', {
+        statics.push(h('path', {
           key: 'pen-down',
           className: 'sr-lx-pen',
           d: lxLine([
@@ -602,11 +605,27 @@ window.__ModuleLoader__.load({
       }
       // A hand resting on a surface leaves its palm behind.
       const flat = sk.armL.hand
-      extras.push(h('path', {
+      statics.push(h('path', {
         key: 'palm-flat',
         className: 'sr-lx-palm',
         d: lxLine([{ x: flat.x - 5, y: flat.y - 1.2 }, { x: flat.x + 5, y: flat.y - 1.2 }]),
       }))
+      if (resting) {
+        // 睡着的那三个 Z：从头的右上方飘上去。用文字不用路径，理由同 "?"——
+        // 4px 的手绘折线只会糊成一团。
+        const zs = [{ x: 20, y: -8, size: 10 }, { x: 27, y: -18, size: 13 }, { x: 34, y: -30, size: 16 }]
+        statics.push(h('g', { key: 'zzz', className: 'sr-lx-zzz' },
+          zs.map((z, i) => h('text', {
+            key: 'z' + i,
+            className: 'sr-lx-z sr-lx-z' + i,
+            x: r2(sk.head.x + z.x),
+            y: r2(sk.head.y + z.y),
+            'text-anchor': 'middle',
+            'dominant-baseline': 'central',
+            'font-size': z.size,
+            'font-weight': 700,
+          }, 'Z'))))
+      }
       return h('svg', {
         className: 'sr-lx-stage',
         viewBox: '0 0 40 40',
@@ -657,6 +676,10 @@ window.__ModuleLoader__.load({
           launcherBook(),
           h('g', { key: 'arms', className: 'sr-lx-arms', stroke: 'currentColor' },
             h('path', { key: 'arm-l', d: lxLine(lxArmPts(sk.armL)) }),
+            // Only the arm itself moves. A pen lying on the desk, the palm mark
+            // and the "?" belong to the room, not to the gesture: putting them
+            // in here made the pen wave whenever the hand did.
+            statics,
             h('g', { key: 'moving', className: moving },
               h('path', { key: 'arm-r', d: lxLine(lxArmPts(sk.armR)) }),
               extras,

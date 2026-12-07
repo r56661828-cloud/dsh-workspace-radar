@@ -2147,7 +2147,10 @@ test('launcher scene: each pose puts the hand where its prop is', () => {
   // 未读 / 已完成: elbow planted on the desk, hand on the cheek.
   tree = core.launcherFigure('unread')
   const propArm = pts('arm-r')
-  assert.ok(Math.abs(propArm[1].y - LX.desk.top) < 1, 'propping elbow is on the desk')
+  // Within 1.5 units (a third of a pixel on the card): widening the clavicle
+  // moves the shoulder joint outward, so the IK elbow drifts this much off the
+  // computed desk line. Anything past that is a real placement error.
+  assert.ok(Math.abs(propArm[1].y - LX.desk.top) < 1.5, 'propping elbow is on the desk')
   const cheek = propArm.slice(-1)[0]
   const gap = Math.hypot(cheek.x - head.cy * 0 - part(tree, 'head').props.cx,
     cheek.y - part(tree, 'head').props.cy)

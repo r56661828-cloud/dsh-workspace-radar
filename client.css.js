@@ -1467,6 +1467,22 @@ window.__ModuleLoader__.load({
   transform-origin: left bottom;
   animation: dsh-sr-lx-raise 3.4s ease-in-out infinite;
 }
+/* 睡着了：三个 Z 依次飘起。文字节点，理由同问号。 */
+[data-sr-launcher] .sr-lx-z {
+  fill: currentColor;
+  stroke: none;
+  opacity: 0;
+  font-family: var(--dsw-font-family-base, system-ui, sans-serif);
+  animation: dsh-sr-lx-zzz 3.3s ease-in-out infinite;
+}
+[data-sr-launcher] .sr-lx-z1 { animation-delay: 0.55s; }
+[data-sr-launcher] .sr-lx-z2 { animation-delay: 1.1s; }
+@keyframes dsh-sr-lx-zzz {
+  0% { opacity: 0; transform: translateY(3px); }
+  28% { opacity: 0.8; }
+  70% { opacity: 0.12; }
+  100% { opacity: 0; transform: translateY(-7px); }
+}
 /* The propping arm is deliberately still: that session has already stopped,
    and a card that keeps moving reads as work still in flight. */
 @keyframes dsh-sr-lx-write {
@@ -1551,8 +1567,13 @@ window.__ModuleLoader__.load({
   /* The figures stop mid-gesture rather than disappearing: the card still has
      to say which state it is in, and the stopped pose is that answer. */
   [data-sr-launcher] .sr-lx-writing,
-  [data-sr-launcher] .sr-lx-raising {
+  [data-sr-launcher] .sr-lx-raising,
+  [data-sr-launcher] .sr-lx-z {
     animation: none;
+  }
+  /* The Zs exist to say "asleep"; frozen at opacity 0 they would say nothing. */
+  [data-sr-launcher] .sr-lx-z {
+    opacity: 0.6;
   }
 }
 `
