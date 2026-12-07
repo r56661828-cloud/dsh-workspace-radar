@@ -34,14 +34,34 @@ if (captured === undefined || typeof captured.factory !== 'function') {
 const ReactStub = {
   createElement(type, props, ...children) { return { type, props, children } },
   useSyncExternalStore(subscribe, getSnapshot) { return getSnapshot() },
-  useState(initial) { return [typeof initial === 'function' ? initial() : initial, () => {}] },
-  useMemo(fn) { return fn() },
-  useEffect() {},
-  useRef(initial) { return { current: initial } },
+  // The deck is wrapped in an error boundary; the stub just needs a base class
+  // that tolerates `extends` and a state field.
+  Component: class Component {
+    constructor(props) { this.props = props; this.state = {} }
+  },
+  // Hooks delegate to an active harness when one is installed (see
+  // `renderWithHooks`), and otherwise fall back to inert stubs. The indirection
+  // exists because the bundle closes over this object at load time: a harness
+  // that swapped it wholesale would have no effect on components that were
+  // built before the swap.
+  useState(initial) {
+    return hookHost === null
+      ? [typeof initial === 'function' ? initial() : initial, () => {}]
+      : hookHost.useState(initial)
+  },
+  useMemo(fn, deps) { return hookHost === null ? fn() : hookHost.useMemo(fn, deps) },
+  useEffect(fn, deps) { if (hookHost !== null) hookHost.useEffect(fn, deps) },
+  useRef(initial) { return hookHost === null ? { current: initial } : hookHost.useRef(initial) },
   useLayoutEffect() {},
-  useCallback(fn) { return fn },
+  useCallback(fn, deps) { return hookHost === null ? fn : hookHost.useCallback(fn, deps) },
+  useSyncExternalStore(subscribe, getSnapshot) {
+    return hookHost === null ? getSnapshot() : hookHost.useSyncExternalStore(subscribe, getSnapshot)
+  },
   memo(component) { return component },
 }
+
+/** The harness currently driving the shared React stub, when one is active. */
+let hookHost = null
 
 // The page shell provides `dsh-client-ui-primitives` from its platform module
 // table, so the bundle may require it. These stubs are component identities:
@@ -162,7 +182,7 @@ test('dictionaries: zh and en carry the same keys, including every {n} placehold
   const en = core.dictionaries.en
   const keys = Object.keys(zh).sort()
   assert.deepEqual(Object.keys(en).sort(), keys)
-  assert.equal(keys.length, 53)
+  assert.equal(keys.length, 50)
   assert.deepEqual(keys, [
     'action.close',
     'action.markAllRead',
@@ -185,11 +205,8 @@ test('dictionaries: zh and en carry the same keys, including every {n} placehold
     'group.newSession',
     'group.sessions',
     'group.ungrouped',
-    'launcher.dismiss',
-    'launcher.goto',
-    'launcher.open',
-    'launcher.sessions',
-    'launcher.title',
+    'launcher.more',
+    'launcher.subagents',
     'menu.failed',
     'menu.pending',
     'menu.running',
@@ -1122,6 +1139,103 @@ function findNodes(tree, predicate, out = []) {
   return out
 }
 
+/**
+ * A minimal hook harness: renders one component, runs its effects, applies
+ * state updates and re-renders until quiet.
+ *
+ * The shared `ReactStub` returns initial state and ignores effects, which is
+ * enough for pure trees but cannot exercise a component that subscribes in an
+ * effect. This harness exists so the notification deck -- which reads the
+ * layout service in an effect and renders nothing while the radar panel is
+ * open -- can be asserted on its real behaviour instead of a guess.
+ *
+ * It also enforces the rule of hooks: every render walks the same hook list,
+ * and a render that uses a different number than the previous one throws the
+ * way React does (error #321).
+ */
+function renderWithHooks(Component, props, deps = {}) {
+  const hooks = []
+  let cursor = 0
+  let pendingEffects = []
+  let dirty = false
+  const sameDeps = (a, b) => Array.isArray(a) && Array.isArray(b)
+    && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
+  const React = {
+    createElement(type, p, ...kids) {
+      return { type, props: p || {}, children: kids.flat(Infinity).filter(c => c !== undefined) }
+    },
+    useState(initial) {
+      const i = cursor++
+      if (!(i in hooks)) hooks[i] = typeof initial === 'function' ? initial() : initial
+      return [hooks[i], next => {
+        const value = typeof next === 'function' ? next(hooks[i]) : next
+        if (Object.is(value, hooks[i])) return
+        hooks[i] = value
+        dirty = true
+      }]
+    },
+    useRef(initial) {
+      const i = cursor++
+      if (!(i in hooks)) hooks[i] = { current: initial }
+      return hooks[i]
+    },
+    useMemo(fn, list) {
+      const i = cursor++
+      const held = hooks[i]
+      if (held !== undefined && sameDeps(held.deps, list)) return held.value
+      const value = fn()
+      hooks[i] = { deps: list, value }
+      return value
+    },
+    useCallback(fn, list) {
+      const i = cursor++
+      const held = hooks[i]
+      if (held !== undefined && sameDeps(held.deps, list)) return held.value
+      hooks[i] = { deps: list, value: fn }
+      return fn
+    },
+    useEffect(fn, list) {
+      const i = cursor++
+      const held = hooks[i]
+      if (held !== undefined && sameDeps(held.deps, list)) return
+      hooks[i] = { deps: list }
+      pendingEffects.push(fn)
+    },
+    useSyncExternalStore(subscribe, getSnapshot) { return getSnapshot() },
+    memo(component) { return component },
+    Component: class Component {
+      constructor(p) { this.props = p; this.state = {} }
+    },
+  }
+  let tree = null
+  let previousCount = -1
+  // Install this harness so the bundle's captured React stub routes into it.
+  hookHost = React
+  try {
+  for (let pass = 0; pass < 12; pass++) {
+    cursor = 0
+    dirty = false
+    // Effects queued by THIS render run immediately after it; anything the
+    // previous pass queued has already been consumed.
+    const effects = []
+    pendingEffects = effects
+    tree = Component(props)
+    if (previousCount >= 0 && cursor !== previousCount) {
+      throw new Error('hook count changed between renders: ' + previousCount + ' -> ' + cursor)
+    }
+    previousCount = cursor
+    for (const run of effects) {
+      const cleanup = run()
+      if (typeof cleanup === 'function') deps.cleanups && deps.cleanups.push(cleanup)
+    }
+    if (!dirty) break
+  }
+  } finally {
+    hookHost = null
+  }
+  return tree
+}
+
 /** Render the registered sidebar icon against a controlled corpus. */
 async function renderSidebarIcon({ rows = [], outcomes = {}, read = {}, statusEntries = [], reduceMotion = false } = {}) {
   const previousFetch = globalThis.fetch
@@ -1612,75 +1726,253 @@ test('panel render smoke: workspace cards, failed dot, unread mark and actions',
   }
 })
 
-test('launcher: present only while a status is live, and lists exactly those', () => {
-  // The show/hide rule is the feature: an entry with nothing to say does not
-  // exist, so the header keeps its usual controls until a session needs one.
-  assert.deepEqual(core.launcherActions({ running: 0, subagents: 0, unread: 0, pending: 0 }), [])
-  assert.deepEqual(core.launcherActions(undefined), [])
-  assert.deepEqual(core.launcherActions({}), [])
-
-  // Ranked the way the sidebar entry ranks them, and subagents fold into
-  // running here for the same reason they do there.
-  assert.deepEqual(core.launcherActions({ pending: 2, running: 1, unread: 3, subagents: 4 }), [
-    { status: 'pending', count: 2 },
-    { status: 'running', count: 5 },
-    { status: 'unread', count: 3 },
-  ])
-  assert.deepEqual(core.launcherActions({ unread: 2 }), [{ status: 'unread', count: 2 }])
-  assert.deepEqual(core.launcherActions({ subagents: 1 }), [{ status: 'running', count: 1 }])
-  // A failure the reader has not seen is unread; there is no separate row for
-  // it, because the card's job is "go look", not "here is every tally".
-  assert.deepEqual(core.launcherActions({ failed: 3, unreadFailed: 0, unread: 0 }), [])
-})
-
-test('launcherSessions: names every session behind each live status', () => {
-  // The card has to answer "which three", not only "three". Rows are listed
-  // under their own status, and a session that is both running and unread
-  // appears once in each list rather than twice in one.
-  const model = {
-    groups: [
-      {
-        id: 'w-a',
-        sessions: [
-          { id: 'r1', displayTitle: 'Runner one', updatedAt: NOW - 100 },
-          { id: 'r2', displayTitle: 'Runner two', updatedAt: NOW - 200 },
-          { id: 'd1', displayTitle: 'Done one', updatedAt: NOW - 300 },
-          { id: 'p1', displayTitle: 'Waiting one', updatedAt: NOW - 400 },
-        ],
-      },
-    ],
-  }
-  const list = {
-    ids: ['r1', 'r2', 'd1', 'p1'],
-    byId: model.groups[0].sessions.reduce((out, row) => ({ ...out, [row.id]: row }), {}),
-  }
+test('notifyDeck: one card per session, and the open session never announces itself', () => {
+  // The whole close rule is `row.id === activeId`. Everything else follows:
+  // open the notification and the session becomes the main view, so it drops
+  // out; leave it running and it returns. There is no dismissal to remember.
+  const rows = [
+    { id: 'r1', displayTitle: 'Runner one', updatedAt: NOW - 100 },
+    { id: 'r2', displayTitle: 'Runner two', updatedAt: NOW - 200 },
+    { id: 'd1', displayTitle: 'Done one', updatedAt: NOW - 300 },
+    { id: 'p1', displayTitle: 'Waiting one', updatedAt: NOW - 400 },
+    { id: 'q1', displayTitle: 'Quiet', updatedAt: NOW - 500 },
+  ]
   const statusMap = new Map([
     ['r1', { running: true }],
     ['r2', { running: true }],
     ['p1', { running: true, pendingInteraction: { kind: 'question' } }],
   ])
-  const read = { loaded: true, baseline: NOW - 1000, outcomes: { d1: { kind: 'completed', at: NOW - 300, seq: 1 } }, read: {} }
+  const read = {
+    loaded: true,
+    baseline: NOW - 1000,
+    outcomes: { d1: { kind: 'completed', at: NOW - 300, seq: 1 } },
+    read: { q1: NOW },
+  }
+  const subs = () => 0
 
-  const groups = core.launcherSessions(model, read, list, statusMap)
-  assert.deepEqual(groups.pending.map(s => s.id), ['p1'])
-  assert.deepEqual(groups.running.map(s => s.id), ['r1', 'r2'])
-  assert.deepEqual(groups.unread.map(s => s.id), ['d1'])
-  // Titles come from the same resolver the rows use, so the card and the panel
-  // never disagree about what a session is called.
-  assert.equal(groups.running[0].title, 'Runner one')
+  const all = core.notifyDeck(rows, read, statusMap, undefined, subs)
+  // Ranked pending > running > unread, newest first inside a status.
+  assert.deepEqual(all.items.map(i => i.id), ['p1', 'r1', 'r2', 'd1'])
+  assert.deepEqual(all.items.map(i => i.status), ['pending', 'running', 'running', 'unread'])
+  assert.equal(all.total, 4)
 
-  // The same session is never listed twice inside one status.
-  const dup = core.launcherSessions(
-    { groups: [{ id: 'w', sessions: [{ id: 'x', displayTitle: 'X' }, { id: 'x', displayTitle: 'X' }] }] },
-    { loaded: true, baseline: 0, outcomes: {}, read: {} },
-    { ids: ['x'], byId: { x: { id: 'x', displayTitle: 'X' } } },
-    new Map([['x', { running: true }]]),
+  // Standing in a session removes exactly that card, and nothing else: this is
+  // the "open it and it stops nagging" behaviour, with no state to carry.
+  const inR1 = core.notifyDeck(rows, read, statusMap, 'r1', subs)
+  assert.deepEqual(inR1.items.map(i => i.id), ['p1', 'r2', 'd1'])
+  // ...and leaving it while it still runs brings it back.
+  const back = core.notifyDeck(rows, read, statusMap, 'd1', subs)
+  assert.deepEqual(back.items.map(i => i.id), ['p1', 'r1', 'r2'])
+
+  // A finished, already-read session never appears again.
+  const finished = rows.filter(r => r.id !== 'd1')
+  assert.equal(
+    core.notifyDeck(finished, read, statusMap, undefined, subs).items.some(i => i.id === 'd1'),
+    false,
   )
-  assert.deepEqual(dup.running.map(s => s.id), ['x'])
 
-  // A missing model is an empty card, never a throw.
-  const none = core.launcherSessions(undefined, undefined, undefined, undefined)
-  assert.deepEqual(none, { pending: [], running: [], unread: [] })
+  // Subagents fold into running and carry their own count for the subtitle.
+  const withChild = core.notifyDeck(
+    [{ id: 'p', displayTitle: 'Parent', updatedAt: NOW }],
+    read,
+    new Map(),
+    undefined,
+    () => 2,
+  )
+  assert.deepEqual(withChild.items.map(i => i.id), ['p'])
+  assert.equal(withChild.items[0].status, 'running')
+  assert.equal(withChild.items[0].subagents, 2)
+
+  // Everything is quiet when nothing wants attention.
+  assert.equal(core.notifyDeck([], read, statusMap, undefined, subs).total, 0)
+  assert.equal(core.notifyDeck(undefined, undefined, undefined, undefined, subs).total, 0)
+})
+
+test('notifyDeck: colliding titles get a suffix that actually distinguishes', () => {
+  // DSH's auto-titles are often "verb + path", so five cards can read exactly
+  // the same. A notification whose only job is "which session" is useless when
+  // the name does not name anything.
+  const rows = [
+    { id: 'aaa111', displayTitle: '仓库：/x/ontology', cwd: '/home/p/ontology-data', updatedAt: NOW - 1000 },
+    { id: 'bbb222', displayTitle: '仓库：/x/ontology', cwd: '/home/p/brain', updatedAt: NOW - 2000 },
+    { id: 'ccc333', displayTitle: 'A title nobody else has', cwd: '/home/p/solo', updatedAt: NOW - 3000 },
+  ]
+  const statusMap = new Map(rows.map(r => [r.id, { running: true }]))
+  // A real translator, because the suffix is built with formatRelative, which
+  // needs one. Omitting it here is exactly how a missing-argument crash in the
+  // deck shipped once; the render test and this one must both pass it.
+  const t = key => '[time]'
+  const deck = core.notifyDeck(rows, { loaded: true, outcomes: {}, read: {} }, statusMap, undefined, () => 0, t)
+
+  const byId = Object.fromEntries(deck.items.map(i => [i.id, i]))
+  // The unique title is left EXACTLY as it was: the suffix is a repair, not
+  // decoration, so a title that already works is not touched.
+  assert.equal(byId.ccc333.suffix, undefined)
+  assert.equal(byId.ccc333.title, 'A title nobody else has')
+  // The colliding pair each gain their workspace in a separate `suffix`, so the
+  // title itself stays clean and only the suffix carries the discriminator.
+  assert.equal(byId.aaa111.title, '仓库：/x/ontology')
+  assert.match(byId.aaa111.suffix, /^ontology-data · .+$/)
+  assert.match(byId.bbb222.suffix, /^brain/)
+  assert.notEqual(byId.aaa111.suffix, byId.bbb222.suffix)
+})
+
+test('notifyDeck: labels stay unique even when workspace and day also collide', () => {
+  // The real corpus did this: four sessions titled "仓库 /p/ontology-data", all
+  // in the same folder, all touched the same day. Folder + time therefore did
+  // not distinguish them, and the deck showed four identical strings -- which
+  // is the one failure this whole mechanism exists to prevent.
+  const at = NOW - 86_400_000
+  const rows = ['aaaa', 'bbbb', 'cccc', 'dddd'].map(id => ({
+    id: 'session-' + id,
+    displayTitle: '仓库 /p/ontology-data',
+    cwd: '/home/p/ontology-data',
+    updatedAt: at,
+  }))
+  const statusMap = new Map(rows.map(r => [r.id, { running: true }]))
+  const t = () => '1 天前'
+  const deck = core.notifyDeck(rows, { loaded: true, outcomes: {}, read: {} }, statusMap, undefined, () => 0, t)
+  const suffixes = deck.items.map(i => i.suffix)
+  assert.equal(suffixes.length, 4)
+  assert.equal(new Set(suffixes).size, 4, 'every colliding suffix is distinct: ' + suffixes.join(' | '))
+  // The shared title never changes; the discriminator lives entirely in the
+  // suffix, where the view cannot ellipsize it away.
+  for (const item of deck.items) assert.equal(item.title, '仓库 /p/ontology-data')
+  // All four share a folder, so the folder is omitted and the suffix is just
+  // the time plus the id fallback -- the workspace would have said nothing.
+  for (const suffix of suffixes) assert.match(suffix, /^.+\. · \[time\]$|^.+ · [a-d]{4}$/)
+  for (const suffix of suffixes) assert.ok(!suffix.includes('ontology-data'), 'redundant folder omitted: ' + suffix)
+})
+
+test('notifyDeck: five cards stay loose, the rest fold into a list', () => {
+  // Eight running sessions: five cards plus a list of three, and the total
+  // still counts all eight so the fold can say "and 3 more".
+  const rows = Array.from({ length: 8 }, (_, i) => ({
+    id: 's' + i,
+    displayTitle: 'Session ' + i,
+    updatedAt: NOW - i * 10,
+  }))
+  const statusMap = new Map(rows.map(r => [r.id, { running: true }]))
+  const deck = core.notifyDeck(rows, { loaded: true, outcomes: {}, read: {} }, statusMap, undefined, () => 0)
+  assert.equal(core.NOTIFY_VISIBLE, 5)
+  assert.equal(deck.items.length, 5)
+  assert.equal(deck.hidden.length, 3)
+  assert.equal(deck.total, 8)
+  // Newest first inside the status, so the deck does not reshuffle on a poll.
+  assert.deepEqual(deck.items.map(i => i.id), ['s0', 's1', 's2', 's3', 's4'])
+  assert.deepEqual(deck.hidden.map(i => i.id), ['s5', 's6', 's7'])
+})
+
+test('deck render: five loose cards plus a fold, and nothing while the radar panel is open', async () => {
+  // A render test, not just a model test: the deck is a slot component, and
+  // the two bugs it actually shipped with (a conditional hook, and reading
+  // the layout service through a hook that may not exist) were invisible to
+  // assertions about notifyDeck alone.
+  const previousFetch = globalThis.fetch
+  const outcomes = {}
+  const read = {}
+  const rows = []
+  for (let i = 0; i < 8; i++) {
+    const id = 'sess-' + i
+    rows.push({ id, displayTitle: 'Task ' + i, updatedAt: NOW - i * 1000, cwd: '/p/ws' })
+    outcomes[id] = { kind: 'completed', at: NOW - i * 1000, seq: i }
+  }
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({ version: 1, baseline: NOW - 100_000, read, outcomes }),
+  })
+
+  const byId = {}
+  const ids = []
+  for (const row of rows) {
+    byId[row.id] = row
+    ids.push(row.id)
+  }
+  const registered = {}
+  const cleanups = []
+  const opened = []
+  let panelId = null
+  const panelListeners = new Set()
+  const ctx = {
+    effect(fn) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+      return cleanup
+    },
+    locale: {
+      bind: () => (key, params) => {},
+      register: () => () => {},
+    },
+    sessions: {
+      list: {
+        getSnapshot: () => ({ ids, byId, phase: 'ready' }),
+        subscribe: () => () => {},
+      },
+      refresh: async () => {},
+    },
+    workspaces: {
+      list: {
+        getSnapshot: () => ({ items: [], archivedSessionIds: [], pinnedSessionIds: [] }),
+        subscribe: () => () => {},
+      },
+    },
+    layout: {
+      panelInfo: {
+        getSnapshot: () => ({ activePanelId: panelId }),
+        subscribe(fn) {
+          panelListeners.add(fn)
+          return () => panelListeners.delete(fn)
+        },
+      },
+    },
+    uiWorkspace: { openSession(id) { opened.push(id) } },
+    slots: {
+      inject(slotName, callback) {
+        return callback()
+      },
+      register(options, component) {
+        registered[options.name] = component
+        return () => {}
+      },
+    },
+  }
+
+  try {
+    await api.apply(ctx)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const deck = registered['conversation.session.header.utilities']
+    assert.equal(typeof deck, 'function', 'the deck registers into the header utility slot')
+
+    // Render through the hook harness so effects actually run: the deck
+    // subscribes to the layout service in an effect, and that is exactly the
+    // path the conditional-hook bug lived on.
+    const tree = renderWithHooks(deck, {})
+    // Five loose cards, the rest behind the fold.
+    const cards = findNodes(tree, node => node.props != null && typeof node.props['data-sr-notice'] === 'string'
+      && String(node.props.className || '').includes('sr-nt-card'))
+    assert.equal(cards.length, 5)
+    const folded = findNodes(tree, node => String(node.props && node.props.className || '') === 'sr-nt-item')
+    assert.equal(folded.length, 3)
+    // The fold says how many are behind it.
+    assert.equal(tree.props['data-sr-count'], '8')
+    const moreButton = findNodes(tree, node => String(node.props && node.props.className || '') === 'sr-nt-more-btn')
+    assert.equal(moreButton.length, 1)
+    assert.equal(moreButton[0].props['aria-expanded'], 'false')
+
+    // Clicking a card opens that session.
+    cards[0].props.onClick()
+    assert.deepEqual(opened, [cards[0].props['data-sr-notice']])
+
+    // While the radar panel owns the main area the deck renders nothing: that
+    // panel IS the complete browser for this information.
+    panelId = 'session-radar'
+    for (const listener of panelListeners) listener()
+    const whileOpen = renderWithHooks(deck, {})
+    assert.equal(findNodes(whileOpen, node => typeof node.props['data-sr-notice'] === 'string').length, 0)
+  } finally {
+    for (const cleanup of cleanups.reverse()) cleanup()
+    globalThis.fetch = previousFetch
+  }
 })
 
 test('apply: registers both seats with the shared panel id and releases everything', async () => {
@@ -1752,9 +2044,10 @@ test('apply: registers both seats with the shared panel id and releases everythi
     [
       ['sidebar.panellist', 'session-radar', 30, 'function'],
       ['main', 'session-radar', null, 'function'],
-      // The floating second entry: same plugin, a seat in the conversation
-      // header's utility row (the `...` menu's own row), ordered after it.
-      ['conversation.session.header.utilities', 'session-radar-launcher', 10, 'function'],
+      // The notification deck: hosted by the conversation header's utility row
+      // (a session-scoped slot, so the catalog is live when it renders) while
+      // styling itself as a viewport-fixed stack.
+      ['conversation.session.header.utilities', 'session-radar-notifications', 90, 'function'],
     ],
   )
   assert.deepEqual(

@@ -1108,243 +1108,255 @@ window.__ModuleLoader__.load({
   }
 }
 
-/* ---- the floating second entry (conversation header) -------------------
-   This block lives outside the panel subtree on purpose: the launcher is
-   rendered into the conversation header, which the shell owns, so every rule
-   is scoped to the data-sr-launcher attribute and prefixed sr-lx-. Reusing
-   the panel selectors would style this entry from the panel's rules and
-   leave it naked whenever the panel is closed -- which is exactly when it
-   matters. */
-/* The header's utility row is a plain flex container whose last child is the
-   shell's own "..." button. The slot mount wrapping this entry is
-   display:contents, and "order" is ignored on a contents box, so the order has
-   to be carried by the mount itself -- the rule below reaches it through the
-   attribute the mount publishes. Source order alone would put the entry to the
-   LEFT of the menu, in the middle of the cluster. */
-[data-sr-launcher][data-sr-order] {
-  order: 1;
-}
+/* ---- the notification deck --------------------------------------------
+   This block lives outside the panel subtree on purpose: the deck is mounted
+   into the shell's overlay layer, which the shell owns, so every rule is
+   scoped to the data-sr-launcher attribute and prefixed sr-nt-. Reusing the
+   panel selectors would style the deck from the panel's rules and leave it
+   naked whenever the panel is closed -- which is exactly when it matters.
+
+   Nothing here is positioned relative to the conversation header any more.
+   The deck is a viewport-level stack at the top right; see the shell.overlay
+   registration in client.js for why. */
 [data-sr-launcher] {
-  position: relative;
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  --sr-lx-ease: cubic-bezier(0.16, 1, 0.3, 1);
-  --sr-lx-ink: var(--dsw-alias-label-primary);
-  --sr-lx-quiet: var(--dsw-alias-label-tertiary);
-  --sr-lx-tone: var(--dsw-alias-brand-primary);
-}
-/* The tone is resolved per row, not per card: a card that lists three live
-   statuses would otherwise paint all three figures the colour of its first
-   one, which is the single most misleading thing this entry could do. The
-   card-level attribute still drives the rail and the trigger glyph, because
-   those describe the whole entry rather than one line of it. */
-[data-sr-launcher][data-sr-tone='running'],
-[data-sr-launcher][data-sr-tone='unread'],
-[data-sr-launcher] [data-sr-row='running'],
-[data-sr-launcher] [data-sr-row='unread'] {
-  --sr-lx-tone: var(--dsw-alias-state-success-primary);
-}
-[data-sr-launcher][data-sr-tone='pending'],
-[data-sr-launcher] [data-sr-row='pending'] {
-  --sr-lx-tone: var(--dsw-alias-state-warn-primary);
-}
-/* The trigger is the shell's own 15px header control: no border, no fill of
-   its own until it is hovered, so it sits in that row as a sibling rather
-   than as a widget dropped into it. */
-[data-sr-launcher] .sr-lx-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 22px;
-  padding: 0 5px;
-  border: 0;
-  border-radius: var(--dsw-radius-sm);
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font: inherit;
-  font-size: 13px;
-  line-height: 1;
-  cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
-}
-@media (hover: hover) {
-  [data-sr-launcher] .sr-lx-trigger:hover {
-    background: var(--dsw-alias-interactive-bg-hover);
-    color: var(--sr-lx-ink);
-  }
-}
-[data-sr-launcher] .sr-lx-trigger:focus-visible {
-  outline: 1px solid var(--dsw-alias-brand-primary);
-  outline-offset: 1px;
-}
-[data-sr-launcher][data-sr-open] .sr-lx-trigger {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--sr-lx-ink);
-}
-/* The live count, in the state's own colour. Quiet enough to ignore, exact
-   enough to answer "how many" without opening anything. */
-[data-sr-launcher] .sr-lx-count {
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  color: var(--sr-lx-tone);
-}
-/* A breathing halo behind the glyph: the one moving thing in a static header,
-   and the reason the entry is noticed at all. It sits under the icon, not
-   around the whole control, so it reads as the radar being live. */
-[data-sr-launcher] .sr-lx-blink {
-  position: relative;
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 15px;
-  height: 15px;
-}
-[data-sr-launcher] .sr-lx-blink::after {
-  content: '';
-  position: absolute;
-  inset: -3px;
-  border-radius: 50%;
-  border: 1px solid var(--sr-lx-tone);
-  opacity: 0;
-  animation: dsh-sr-lx-ping 2.6s var(--sr-lx-ease) infinite;
-}
-@keyframes dsh-sr-lx-ping {
-  0% { opacity: 0; transform: scale(0.55); }
-  18% { opacity: 0.55; }
-  70%, 100% { opacity: 0; transform: scale(1.35); }
-}
-/* The card. Absolutely positioned against the header control it belongs to,
-   anchored by its right edge so it never runs off the window, and opened with
-   scale + a short vertical drop from the control it grew out of. */
-[data-sr-launcher] .sr-lx-card {
-  position: absolute;
-  top: calc(100% + 10px);
-  right: 0;
-  z-index: 40;
-  width: 272px;
+  --sr-nt-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  /* The gap between stacked cards, and the height reserved at the top for the
+     frame chrome. Both are read by the offset maths below. */
+  --sr-nt-gap: 8px;
+  --sr-nt-top: max(12px, var(--dsh-frame-overlay-top, 12px));
+  position: fixed;
+  top: var(--sr-nt-top);
+  right: 12px;
+  /* The overlay layer is pointer-events: none with children re-enabled, so the
+     deck's own box must not swallow clicks on the page behind it. */
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--sr-nt-gap);
+  width: 320px;
   max-width: calc(100vw - 24px);
-  box-sizing: border-box;
-  padding: 10px 10px 9px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 12px;
-  background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2));
-  color: var(--sr-lx-ink);
-  font: inherit;
-  font-size: 12px;
-  line-height: 1.45;
-  box-shadow: var(--dsw-elevation-panel, 0 12px 32px rgba(0, 0, 0, 0.34));
-  backdrop-filter: var(--dsw-menu-backdrop-filter, none);
-  transform-origin: top right;
-  transition:
-    opacity 0.18s var(--sr-lx-ease),
-    transform 0.22s var(--sr-lx-ease);
-}
-[data-sr-launcher][data-sr-open] .sr-lx-card {
-  opacity: 1;
-  transform: none;
-}
-[data-sr-launcher]:not([data-sr-open]) .sr-lx-card {
-  opacity: 0;
   pointer-events: none;
-  transform: translateY(-6px) scale(0.97);
+  z-index: 30;
 }
-/* A tone rail down the left edge: which state owns the card, in one glance,
-   without reading a word of it. */
-[data-sr-launcher] .sr-lx-card::before {
-  content: '';
-  position: absolute;
-  top: 12px;
-  bottom: 12px;
-  left: 0;
-  width: 2px;
-  border-radius: 0 2px 2px 0;
-  background: var(--sr-lx-card-tone, var(--sr-lx-tone));
-  box-shadow: 0 0 8px -1px var(--sr-lx-card-tone, var(--sr-lx-tone));
+[data-sr-launcher] > * {
+  pointer-events: auto;
 }
-[data-sr-launcher][data-sr-tone='running'] .sr-lx-card,
-[data-sr-launcher][data-sr-tone='unread'] .sr-lx-card {
-  --sr-lx-card-tone: var(--dsw-alias-state-success-primary);
-}
-[data-sr-launcher][data-sr-tone='pending'] .sr-lx-card {
-  --sr-lx-card-tone: var(--dsw-alias-state-warn-primary);
-}
-[data-sr-launcher] .sr-lx-body {
+/* The loose cards. This is a plain flex column, not an absolutely-positioned
+   stack: flex already resolves "each card sits below the previous one", and
+   because every card is its own element the browser reflows the column for
+   free when one arrives or leaves. The offsets an antd-style implementation
+   computes by hand are what flexbox is doing here, done by the engine. */
+[data-sr-launcher] .sr-nt-stack {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--sr-nt-gap);
+  width: 100%;
 }
-/* One block per live status. The heading is a flex pair -- copy on the left,
-   the figure on the right -- so a long status word truncates the label
-   instead of pushing the stage off the card. The session list hangs below it,
-   indented under the label, because the names belong to that status rather
-   than to the card as a whole. */
-[data-sr-launcher] .sr-lx-row {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 4px 2px 5px 6px;
-  border-radius: 7px;
-}
-[data-sr-launcher] .sr-lx-row + .sr-lx-row {
-  border-top: 1px solid var(--dsw-alias-border-l1);
-  padding-top: 7px;
-}
-[data-sr-launcher] .sr-lx-row-head {
+/* One card per session. The whole card is the affordance -- there is no
+   button inside it, because the card IS the button. */
+[data-sr-launcher] .sr-nt-card {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px 10px 14px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  /* A hairline of the status colour on the leading edge, so the deck reads
+     top-to-bottom as a status list without any card having to shout. */
+  border-left: 3px solid var(--sr-nt-tone, var(--dsw-alias-brand-primary));
+  border-radius: 10px;
+  background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2));
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: var(--dsw-elevation-panel, 0 10px 28px rgba(0, 0, 0, 0.32));
+  backdrop-filter: var(--dsw-menu-backdrop-filter, none);
+  /* Only transform and opacity animate: the stack must never trigger layout
+     work of its own while the page underneath is being read. */
+  transition:
+    opacity 0.18s var(--sr-nt-ease),
+    transform 0.18s var(--sr-nt-ease),
+    background 0.12s ease,
+    border-color 0.12s ease;
+  animation: dsh-sr-nt-in 0.26s var(--sr-nt-ease) both;
 }
-[data-sr-launcher] .sr-lx-copy {
+@keyframes dsh-sr-nt-in {
+  from { opacity: 0; transform: translateX(18px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+[data-sr-launcher] .sr-nt-card:hover {
+  border-color: color-mix(in srgb, var(--sr-nt-tone, var(--dsw-alias-brand-primary)) 55%, var(--dsw-alias-border-l2));
+  background: color-mix(in srgb, var(--sr-nt-tone, var(--dsw-alias-brand-primary)) 7%, var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2)));
+}
+[data-sr-launcher] .sr-nt-card:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+/* The tone belongs to the card, and the figure inside inherits it: one status
+   colour per notification, never a shared deck tint. */
+[data-sr-launcher] .sr-nt-card[data-sr-status='running'],
+[data-sr-launcher] .sr-nt-card[data-sr-status='unread'] {
+  --sr-nt-tone: var(--dsw-alias-state-success-primary);
+}
+[data-sr-launcher] .sr-nt-card[data-sr-status='pending'] {
+  --sr-nt-tone: var(--dsw-alias-state-warn-primary);
+}
+[data-sr-launcher] .sr-nt-figure {
+  display: block;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  color: var(--sr-nt-tone, var(--dsw-alias-brand-primary));
+}
+[data-sr-launcher] .sr-nt-figure svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+[data-sr-launcher] .sr-nt-copy {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
 }
-[data-sr-launcher] .sr-lx-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding-left: 6px;
+[data-sr-launcher] .sr-nt-status {
+  align-self: flex-start;
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--sr-nt-tone, var(--dsw-alias-brand-primary)) 16%, transparent);
+  color: var(--sr-nt-tone, var(--dsw-alias-brand-primary));
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.5;
 }
-[data-sr-launcher] .sr-lx-title {
-  margin: 0;
+/* Status tag, then the discriminator on the same line. The tag keeps its
+   size; the suffix takes the rest of the row and truncates, because a long
+   workspace name is still more useful than a clipped status. */
+[data-sr-launcher] .sr-nt-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+[data-sr-launcher] .sr-nt-title {
   overflow: hidden;
-  color: var(--sr-lx-quiet);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex: 1 1 auto;
 }
-/* The sessions behind a status. Rows, not chips: each one is a link to that
-   session, and a row can carry a name as long as the card is wide. */
-[data-sr-launcher] .sr-lx-list {
+[data-sr-launcher] .sr-nt-suffix {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-sr-launcher] .sr-nt-meta {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+/* ---- the fold ----------------------------------------------------------
+   Everything past the fifth card. Collapsed it is a single line ("and 7
+   more"); expanded it opens into a scrollable list of compact rows, which is
+   a different shape from the loose cards above on purpose -- the cards are
+   "deal with me now", the list is "here is the backlog". */
+[data-sr-launcher] .sr-nt-more {
+  width: 100%;
+}
+[data-sr-launcher] .sr-nt-more-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 12px;
+  border: 1px dashed var(--dsw-alias-border-l2);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 70%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  backdrop-filter: var(--dsw-menu-backdrop-filter, none);
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+[data-sr-launcher] .sr-nt-more-btn:hover {
+  border-color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-primary);
+}
+[data-sr-launcher] .sr-nt-more-btn:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+[data-sr-launcher] .sr-nt-more-label {
+  font-variant-numeric: tabular-nums;
+}
+[data-sr-launcher] .sr-nt-more-chevron {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform 0.2s var(--sr-nt-ease), translate 0.2s var(--sr-nt-ease);
+}
+[data-sr-launcher] .sr-nt-more[data-sr-more] .sr-nt-more-chevron {
+  transform: translateY(2px) rotate(-135deg);
+}
+/* 0fr -> 1fr is the height animation with no measurement: the browser
+   resolves the row's real height itself. This is a one-track grid whose row
+   is the thing being animated. */
+[data-sr-launcher] .sr-nt-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.24s var(--sr-nt-ease);
+}
+[data-sr-launcher] .sr-nt-more[data-sr-more] .sr-nt-fold {
+  grid-template-rows: 1fr;
+}
+[data-sr-launcher] .sr-nt-fold-inner {
+  overflow: hidden;
+}
+[data-sr-launcher] .sr-nt-list {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  margin: 2px 0 0;
-  /* Indented past the colour rail so the names line up under the badge. */
-  padding: 0 0 0 12px;
+  margin: 6px 0 0;
+  padding: 4px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 9px;
+  background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2));
+  box-shadow: var(--dsw-elevation-panel, 0 10px 28px rgba(0, 0, 0, 0.32));
+  backdrop-filter: var(--dsw-menu-backdrop-filter, none);
   list-style: none;
-  max-height: 132px;
+  max-height: 240px;
   overflow-y: auto;
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
 }
-[data-sr-launcher] .sr-lx-item {
+[data-sr-launcher] .sr-nt-item {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
   min-width: 0;
-  padding: 3px 6px;
+  padding: 5px 7px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
-  /* Inherit the tone from the row, which set it from the status. */
   color: var(--dsw-alias-label-secondary);
   font: inherit;
   font-size: 12px;
@@ -1352,52 +1364,48 @@ window.__ModuleLoader__.load({
   cursor: pointer;
   transition: background 0.1s ease, color 0.1s ease;
 }
-[data-sr-launcher] .sr-lx-item:hover {
+[data-sr-launcher] .sr-nt-item:hover {
   background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--sr-lx-ink);
+  color: var(--dsw-alias-label-primary);
 }
-[data-sr-launcher] .sr-lx-item:focus-visible {
+[data-sr-launcher] .sr-nt-item:focus-visible {
   outline: 1px solid var(--dsw-alias-brand-primary);
   outline-offset: -1px;
 }
-/* A dim state dot: the row already carries the colour, so this only has to
-   anchor the eye at the start of each name. */
-[data-sr-launcher] .sr-lx-item-dot {
+[data-sr-launcher] .sr-nt-item-dot {
   flex: none;
   width: 4px;
   height: 4px;
   border-radius: 50%;
-  background: var(--sr-lx-tone);
-  opacity: 0.75;
+  background: var(--sr-nt-tone, var(--dsw-alias-brand-primary));
 }
-[data-sr-launcher] .sr-lx-item-title {
+[data-sr-launcher] .sr-nt-item[data-sr-status='running'],
+[data-sr-launcher] .sr-nt-item[data-sr-status='unread'] {
+  --sr-nt-tone: var(--dsw-alias-state-success-primary);
+}
+[data-sr-launcher] .sr-nt-item[data-sr-status='pending'] {
+  --sr-nt-tone: var(--dsw-alias-state-warn-primary);
+}
+[data-sr-launcher] .sr-nt-item-title {
+  flex: 0 1 auto;
   overflow: hidden;
+  min-width: 0;
   text-overflow: ellipsis;
   white-space: nowrap;
-  min-width: 0;
 }
-/* The status word carries the tone; the title itself stays neutral, because a
-   coloured title would compete with the figures for attention. */
-[data-sr-launcher] .sr-lx-status {
+[data-sr-launcher] .sr-nt-item-suffix {
   flex: none;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--sr-lx-tone) 16%, transparent);
-  color: var(--sr-lx-tone);
+  color: var(--dsw-alias-label-tertiary);
   font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-/* Head on the left, stage on the right: the figures get a fixed 74 x 56 slot
-   so a title that wraps cannot squash them out of shape. */
-[data-sr-launcher] .sr-lx-stage {
-  display: block;
+[data-sr-launcher] .sr-nt-item-status {
   flex: none;
-  width: 74px;
-  height: 56px;
-  margin-left: auto;
-  overflow: visible;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
 }
+/* The figure stage inside a card. Same 40x40 drawings the old entry used. */
 [data-sr-launcher] .sr-lx-stage .sr-lx-figure {
   transform-box: fill-box;
   transform-origin: center bottom;
@@ -1578,11 +1586,14 @@ window.__ModuleLoader__.load({
    stops entirely -- it is decoration, and decoration is what this preference
    is about. */
 @media (prefers-reduced-motion: reduce) {
-  [data-sr-launcher] .sr-lx-card,
-  [data-sr-launcher] .sr-lx-trigger {
+  [data-sr-launcher] .sr-nt-card,
+  [data-sr-launcher] .sr-nt-more-btn,
+  [data-sr-launcher] .sr-nt-fold,
+  [data-sr-launcher] .sr-nt-item {
     transition: none;
   }
-  [data-sr-launcher] .sr-lx-blink::after {
+  /* The card still arrives, it just arrives: no slide, no fade. */
+  [data-sr-launcher] .sr-nt-card {
     animation: none;
   }
   /* The figures stop mid-gesture rather than disappearing: the card still has

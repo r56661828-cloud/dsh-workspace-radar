@@ -69,10 +69,6 @@ window.__ModuleLoader__.load({
     // State-layer constants and functions, bound to their original names.
     const PANEL_ID = state.PANEL_ID
     const PANEL_ORDER = state.PANEL_ORDER
-    /** Order of the floating entry inside the header's utility row. Kept high
-     *  so it renders after the shell's own `...` button, which is that row's
-     *  last child and has no order of its own. */
-    const LAUNCHER_ORDER = 10
     const NS = state.NS
     const STATE_URL = state.STATE_URL
     const READ_URL = state.READ_URL
@@ -151,78 +147,150 @@ window.__ModuleLoader__.load({
     const RunnerCanvas = runner.RunnerCanvas
     const FightCanvas = runner.FightCanvas
 
-    // Launcher layer (second entry).
+    // Notification layer (second entry).
     const launcherFigure = glyphs.launcherFigure
     const launcherGlyph = glyphs.launcherGlyph
 
-    /** Actions the floating card offers; only non-empty ones are rendered.
-     *  Ordered by urgency, which is the sidebar entry's own ranking: a session
-     *  waiting for the reader outranks one that is merely busy. */
-    const LAUNCHER_ACTIONS = ['pending', 'running', 'unread']
+    /** Statuses that earn a notification, in display order. A session waiting
+     *  for the reader outranks one that is merely busy, which outranks one that
+     *  finished while they were elsewhere. */
+    const NOTIFY_STATUSES = ['pending', 'running', 'unread']
+
+    /** How many cards stay loose before the rest fold into a list. Five is
+     *  about what fits down the right edge without reaching the composer. */
+    const NOTIFY_VISIBLE = 5
+
+    /** Seat order inside the header's utility row. The deck is fixed-position,
+     *  so the value only keeps it out of the way of the shell's own buttons. */
+    const NOTIFY_SLOT_ORDER = 90
 
     /**
-     * Which sessions sit behind each live status, so the floating card can name
-     * them instead of only counting them.
+     * The notification deck for one instant.
      *
-     * "Three sessions running" is a number; "which three" is the question the
-     * card actually has to answer, because the reader is standing in one of
-     * them and wants to know what the others are. Statuses are re-derived here
-     * from the same pure helpers the panel uses -- the view model's group rows
-     * are raw catalog rows, deliberately undecorated -- so the card and the
-     * page cannot disagree about who is in which bucket.
-     * @param model - the model's groups, possibly absent.
+     * This is a pure function of three things and nothing else: what the
+     * sessions are doing, what the reader has already read, and which session
+     * the main view is showing. There is no dismissal state to keep -- the
+     * whole visibility rule is the last of those:
+     *
+     *   A session already being looked at does not need to announce itself.
+     *
+     * Everything else follows for free. Open the notification and the session
+     * becomes the main view, so it drops out. Leave it while it is still
+     * running and it comes back, because "being looked at" stopped being true.
+     * Finish it and it never returns, because its status changed. That is why
+     * there is no close button: a close button would have to answer "closed
+     * until when?", and there is no honest answer.
+     *
+     * @param rows - session catalog rows to consider.
      * @param read - the read ledger mirror, for the unread rule.
-     * @param list - the session catalog snapshot, for subagent counts.
      * @param statusMap - live session status, for running/pending.
-     * @returns `{ pending, running, unread }` arrays of `{ id, title }`.
+     * @param activeId - the session the main view is showing, or undefined.
+     * @param subagentsOf - `(id) => count` for running direct children.
+     * @param t - namespace-bound translate function, for the time suffix.
+     * @returns `{ items, hidden, total }` where `items` are the first
+     *   `NOTIFY_VISIBLE` notifications and `hidden` the remainder.
      */
-    function launcherSessions(model, read, list, statusMap) {
-      const groups = isRecord(model) && Array.isArray(model.groups) ? model.groups : []
+    function notifyDeck(rows, read, statusMap, activeId, subagentsOf, t) {
       const outcomes = isRecord(read) && isRecord(read.outcomes) ? read.outcomes : {}
-      const out = { pending: [], running: [], unread: [] }
-      const seen = { pending: new Set(), running: new Set(), unread: new Set() }
-      for (const group of groups) {
-        const rows = isRecord(group) && Array.isArray(group.sessions) ? group.sessions : []
-        for (const row of rows) {
-          if (!isRecord(row) || typeof row.id !== 'string') continue
-          const subagentCount = runningSubagentCount(list, row.id, statusMap)
-          const status = statusOf(row, outcomes, statusMap, subagentCount)
-          const kinds = []
-          // Subagents fold into running here for the same reason they do in
-          // the counts: the card is a summary, and the panel keeps them apart.
-          if (status === 'pending') kinds.push('pending')
-          if (status === 'running' || status === 'subagent') kinds.push('running')
-          if (isUnreadRow(row, read, statusMap, subagentCount, outcomes)) kinds.push('unread')
-          for (const kind of kinds) {
-            if (seen[kind].has(row.id)) continue
-            seen[kind].add(row.id)
-            out[kind].push({ id: row.id, title: titleOf(row) })
-          }
-        }
+      const countOf = typeof subagentsOf === 'function' ? subagentsOf : () => 0
+      const items = []
+      for (const row of Array.isArray(rows) ? rows : []) {
+        if (!isRecord(row) || typeof row.id !== 'string') continue
+        // The session on screen is the one being answered; announcing it is
+        // noise. This single line is the entire close rule.
+        if (row.id === activeId) continue
+        const subagentCount = countOf(row.id)
+        const status = statusOf(row, outcomes, statusMap, subagentCount)
+        const unread = isUnreadRow(row, read, statusMap, subagentCount, outcomes)
+        // Subagents fold into running: the notification is a prompt to go
+        // look, and "a child is still working" is the same prompt.
+        let kind = null
+        if (status === 'pending') kind = 'pending'
+        else if (status === 'running' || status === 'subagent') kind = 'running'
+        else if (unread) kind = 'unread'
+        if (kind === null) continue
+        items.push({
+          id: row.id,
+          title: titleOf(row),
+          // Kept only so a colliding title can be told apart by its workspace;
+          // it is never shown on its own.
+          folder: baseName(row.cwd),
+          status: kind,
+          subagents: status === 'subagent' ? subagentCount : 0,
+          at: Number(row.updatedAt) || 0,
+        })
       }
-      return out
+      // Rank by status first (pending > running > unread), then newest first
+      // inside a status, so the deck does not reshuffle whenever a poll lands.
+      const rank = status => {
+        const index = NOTIFY_STATUSES.indexOf(status)
+        return index < 0 ? NOTIFY_STATUSES.length : index
+      }
+      items.sort((a, b) => (rank(a.status) - rank(b.status)) || (b.at - a.at))
+      disambiguateTitles(items, t)
+      return {
+        items: items.slice(0, NOTIFY_VISIBLE),
+        hidden: items.slice(NOTIFY_VISIBLE),
+        total: items.length,
+      }
     }
 
     /**
-     * Which statuses the floating entry has something to report, in the order
-     * the sidebar entry ranks them.
+     * Give colliding titles a suffix that tells them apart.
      *
-     * This is the whole show/hide rule: an entry with nothing to say is not
-     * rendered at all, so the header keeps its usual control count until a
-     * session actually needs attention. Subagents fold into running here for
-     * the same reason they do on the sidebar entry -- the entry is a summary.
-     * @param counts - the model's global counts, possibly absent.
-     * @returns `['pending', 'running', 'unread']` filtered to the live ones.
+     * A notification's only job is to say WHICH session wants you, so a deck
+     * where five cards read the same sentence is a deck that says nothing.
+     * DSH's auto-titles are frequently a verb plus a path prefix, which makes
+     * collisions common rather than rare.
+     *
+     * Only the colliding titles are touched, and the suffix is picked to be
+     * the first distinguisher that actually distinguishes: the workspace, then
+     * the time, then the short id. A title that is already unique keeps its
+     * exact text -- the suffix is a repair, not a decoration.
+     * The distinguishing text goes in `suffix`, not appended to `title`: a
+     * long auto-title would push the discriminator past the card's ellipsis and
+     * every card would look identical again. The view renders the title with
+     * truncation and the suffix without.
+     * @param items - the ranked list, mutated in place.
+     * @param t - namespace-bound translate function, for the time suffix.
      */
-    function launcherActions(counts) {
-      const value = isRecord(counts) ? counts : {}
-      const pending = Number(value.pending) || 0
-      const running = (Number(value.running) || 0) + (Number(value.subagents) || 0)
-      const unread = Number(value.unread) || 0
-      const order = { pending, running, unread }
-      return LAUNCHER_ACTIONS
-        .filter(status => (order[status] || 0) > 0)
-        .map(status => ({ status, count: order[status] }))
+    function disambiguateTitles(items, t) {
+      const counts = new Map()
+      for (const item of items) counts.set(item.title, (counts.get(item.title) || 0) + 1)
+      const colliding = items.filter(item => (counts.get(item.title) || 0) > 1)
+      if (colliding.length === 0) return
+
+      // The workspace is only worth showing when it differs WITHIN a title's
+      // own collision group. Sessions sharing a title usually share a folder
+      // too, and repeating that folder costs most of a card's width while
+      // distinguishing nothing.
+      const foldersByTitle = new Map()
+      for (const item of colliding) {
+        if (!foldersByTitle.has(item.title)) foldersByTitle.set(item.title, new Set())
+        foldersByTitle.get(item.title).add(item.folder)
+      }
+      const suffixOf = item => {
+        const folders = foldersByTitle.get(item.title)
+        const folderHelps = folders !== undefined && folders.size > 1
+        const parts = []
+        if (folderHelps && item.folder !== '') parts.push(item.folder)
+        if (item.at > 0 && typeof t === 'function') parts.push(formatRelative(item.at, Date.now(), t))
+        // No leading separator: the suffix now sits on the status tag's own
+        // row, where the flex gap already separates the two.
+        return parts.join(' · ')
+      }
+      for (const item of colliding) item.suffix = suffixOf(item)
+
+      // Workspace and time are only the first two distinguishers. Sessions
+      // touched in the same folder on the same day still collide, so anything
+      // left ambiguous falls back to a short id: ugly, but a name has to name.
+      const bySuffix = new Map()
+      for (const item of colliding) bySuffix.set(item.suffix, (bySuffix.get(item.suffix) || 0) + 1)
+      for (const item of colliding) {
+        if ((bySuffix.get(item.suffix) || 0) < 2) continue
+        const shortId = String(item.id).replace(/^session-/, '').slice(0, 4)
+        item.suffix = item.suffix === '' || item.suffix === undefined ? shortId : item.suffix + ' · ' + shortId
+      }
     }
 
     function contextMenuService(ctx) {
@@ -1032,203 +1100,186 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * The floating second entry.
+     * The notification deck: one card per session that wants attention.
      *
-     * A stick figure and a count hang under the conversation header's own
-     * controls, at the right end of that row, and open a compact card into the
-     * page when there is anything to report. It exists for the one case the
-     * sidebar row cannot serve: the reader is inside a session with the left
-     * sidebar collapsed, so the row that carries this information is not on
-     * screen.
+     * Two positions, and the difference between them is the whole design:
      *
-     * Nothing renders when every status is empty. That is the whole pricing
-     * rule: absent until it has a reason to be there.
+     * - a sidebar row (a count, a status, a way in), and
+     * - a notification (a prompt, about ONE session, that goes away when you
+     *   deal with it rather than when you dismiss it).
+     *
+     * Nothing renders when no session wants attention, and nothing renders
+     * while the radar panel itself owns the main area -- that panel is the
+     * complete browser for exactly this information, so a deck on top of it
+     * would be telling the reader what they are already reading.
+     *
      * @param store - the client ledger mirror.
      * @param ctx - client root context.
      * @param t - namespace-bound translate function.
-     * @returns a memoized entry component.
+     * @returns a memoized deck component.
      */
     function makeLauncher(store, ctx, t) {
       const SessionRadarLauncher = React.memo(function SessionRadarLauncher() {
-        const { model, list, read, statusMap } = useRadarData(store, ctx, undefined)
-        const actions = launcherActions(model.counts)
-        // Open by default. The card is the entry's whole reason to exist, so
-        // hiding it behind a click would make the header control the only
-        // thing anyone ever sees of it.
+        // Read the two stores this surface needs directly instead of going
+        // through useRadarData.
         //
-        // Closing is the reader's call, and it has to STICK: once dismissed,
-        // the card must not reopen by itself while the same statuses are still
-        // live -- otherwise it is a box that keeps coming back and the dismiss
-        // button is a lie. So the intent lives in a ref rather than being
-        // derived from `open`, and it is cleared only when the entry has
-        // nothing left to report: the next time the radar has news, the card
-        // arrives open again, which is the moment auto-open is worth having.
-        const [open, setOpen] = React.useState(true)
-        const dismissed = React.useRef(false)
-        const rootRef = React.useRef(null)
+        // useRadarData also calls the shell's `useSessionStatus` prop hook, and
+        // whether that prop exists can change between renders of a slot -- which
+        // changes the hook count and trips React's rule of hooks (error #321,
+        // "rendered more hooks than during the previous render"). The deck does
+        // not need that live stream: running and pending are both readable from
+        // the catalog snapshot plus the host ledger, which is what it uses.
+        const list = useStore(ctx.sessions.list)
+        const read = useStore(store)
+        const statusMap = EMPTY_STATUS
+        const [expanded, setExpanded] = React.useState(false)
 
-        const empty = actions.length === 0
-        // The entry can lose its last reason while the card is open (a session
-        // finishes, the last unread is read elsewhere). Leaving the card up
-        // would be a box describing a state that no longer exists, and it also
-        // ends the dismissal stint: the card has nothing to say, so the next
-        // time it has news it may arrive open again.
+        // The radar panel owns the main area => the reader is already looking
+        // at the complete browser, so the deck stays out of its way.
+        //
+        // Read with a plain subscription rather than useStore: whether `layout`
+        // resolves at all can differ between renders of this slot, and a
+        // conditionally-called hook breaks React's hook order. A store plus a
+        // state mirror is unconditional in the hook count.
+        const [radarOpen, setRadarOpen] = React.useState(false)
         React.useEffect(() => {
-          if (!empty) return
-          dismissed.current = false
-          setOpen(false)
-        }, [empty])
+          const info = ctx.layout && ctx.layout.panelInfo
+          if (!info || typeof info.getSnapshot !== 'function') return undefined
+          const sync = () => {
+            const snapshot = info.getSnapshot()
+            setRadarOpen(isRecord(snapshot) && snapshot.activePanelId === PANEL_ID)
+          }
+          sync()
+          if (typeof info.subscribe !== 'function') return undefined
+          return info.subscribe(sync)
+        }, [])
 
-        const close = () => {
-          dismissed.current = true
-          setOpen(false)
-        }
-        // Leaving on purpose -- opening the panel or a session -- is not a
-        // dismissal. Marking it as one would silence the card for the whole
-        // rest of this stint, which is precisely the reader who just proved
-        // they care.
-        const leave = () => {
-          dismissed.current = false
-          setOpen(false)
-        }
+        // Which session the main view is showing. Read from host ownership
+        // counts, not from local bookkeeping: the reader's position is theirs.
+        const activeId = React.useMemo(() => {
+          if (radarOpen) return undefined
+          const snapshot = list
+          if (!isRecord(snapshot) || !isRecord(snapshot.byId)) return undefined
+          return mainViewSessionId(snapshot.byId)
+        }, [list, radarOpen])
 
-        // Dismissal is the host's own gesture, not a bespoke listener: a
-        // pointerdown anywhere outside the root, or Escape, closes the card.
-        // Registered only while it is open so an idle header carries no
-        // global listener.
+        const subagentsOf = React.useCallback(
+          id => runningSubagentCount(list, id, statusMap),
+          [list, statusMap],
+        )
+
+        const deck = React.useMemo(() => {
+          const snapshot = list
+          if (!isRecord(snapshot) || !Array.isArray(snapshot.ids)) {
+            return { items: [], hidden: [], total: 0 }
+          }
+          const rows = []
+          for (const id of snapshot.ids) {
+            const row = snapshot.byId[id]
+            if (isRecord(row)) rows.push(row)
+          }
+          return notifyDeck(rows, read, statusMap, activeId, subagentsOf, t)
+        }, [list, read, statusMap, activeId, subagentsOf])
+
+        const cards = deck.items
+        const total = deck.total
+        const nothing = total === 0 || radarOpen
+
+        // A card that leaves the deck takes the expanded list with it when it
+        // was the last reason the list existed.
         React.useEffect(() => {
-          if (!open) return undefined
-          const onPointerDown = event => {
-            const root = rootRef.current
-            if (root === null) return
-            if (typeof root.contains === 'function' && root.contains(event.target)) return
-            close()
-          }
-          const onKeyDown = event => {
-            if (event.key === 'Escape') close()
-          }
-          document.addEventListener('pointerdown', onPointerDown, true)
-          document.addEventListener('keydown', onKeyDown)
-          return () => {
-            document.removeEventListener('pointerdown', onPointerDown, true)
-            document.removeEventListener('keydown', onKeyDown)
-          }
-        }, [open])
+          if (deck.hidden.length === 0 && expanded) setExpanded(false)
+        }, [deck.hidden.length, expanded])
 
-        if (empty) return null
+        if (nothing) return null
 
-        const primary = actions[0]
-        const total = actions.reduce((sum, item) => sum + item.count, 0)
-        const sessionsByStatus = launcherSessions(model, read, list, statusMap)
-        const openPanel = () => {
-          try {
-            ctx.layout.selectPanel(PANEL_ID)
-          } catch (error) {
-            console.warn('[session-radar] failed to open the panel', error)
-          }
-          leave()
-        }
         const openSession = id => {
-          try {
-            store.markRead([{ id, at: readMarkFor({ id, updatedAt: Date.now() }, read.outcomes) }])
-          } catch {}
           try {
             ctx.uiWorkspace.openSession(id)
           } catch (error) {
             console.warn('[session-radar] failed to open session', id, error)
           }
-          leave()
         }
-        // The card lists the statuses that are live, each with the figure it
-        // would draw on the panel's own card. One line per status, ranked the
-        // same way the sidebar entry ranks them, so the two never disagree.
-        // Under each status, the sessions themselves: a count answers "how
-        // many", and the question while you are inside one of them is "which".
-        const rows = actions.map(action => {
-          const statusSessions = sessionsByStatus[action.status] || []
-          // The figure belongs to the status heading, not to the first session
-          // in the list -- it says what state the group is in, not whose turn
-          // it is.
-          const sessionList = statusSessions.length === 0
-            ? null
-            : h('ul', { className: 'sr-lx-list' },
-              statusSessions.map(session => h('li', { key: session.id },
-                h('button', {
-                  type: 'button',
-                  className: 'sr-lx-item',
-                  'data-sr-session': session.id,
-                  title: session.title,
-                  onClick: () => openSession(session.id),
-                },
-                  h('span', { className: 'sr-lx-item-dot', 'aria-hidden': 'true' }),
-                  h('span', { className: 'sr-lx-item-title' }, session.title),
-                ),
-              )),
-            )
-          return h('div', {
-            key: action.status,
-            className: 'sr-lx-row',
-            'data-sr-row': action.status,
-          },
-            h('div', { className: 'sr-lx-row-head' },
-              h('div', { className: 'sr-lx-copy' },
-                h('div', { className: 'sr-lx-head' },
-                  h('span', { className: 'sr-lx-status' }, t('menu.' + action.status)),
-                  h('span', { className: 'sr-lx-title' }, String(action.count) + ' ' + t('launcher.sessions')),
-                ),
-              ),
-              launcherFigure(action.status),
-            ),
-            sessionList,
-          )
-        })
 
-        return h('div', {
-          ref: rootRef,
-          'data-sr-launcher': '',
-          // The slot mount around this entry is display:contents, so the flex
-          // item that owns `order` is this div. Without the order it renders
-          // before the shell's own "..." button, i.e. in the middle of the
-          // header cluster instead of at its right end.
-          'data-sr-order': '',
-          'data-sr-tone': primary.status,
-          'data-sr-open': open ? '' : undefined,
+        const renderCard = item => h('button', {
+          key: item.id,
+          type: 'button',
+          className: 'sr-nt-card',
+          'data-sr-notice': item.id,
+          'data-sr-status': item.status,
+          title: item.title + (item.suffix || ''),
+          onClick: () => openSession(item.id),
         },
+          h('span', { className: 'sr-nt-figure' }, launcherFigure(item.status)),
+          h('span', { className: 'sr-nt-copy' },
+            // Status first, then whatever tells this session from its
+            // namesakes: the discriminator belongs with the metadata, not
+            // glued to the title, so the title keeps the full card width and
+            // only it truncates.
+            h('span', { className: 'sr-nt-head' },
+              h('span', { className: 'sr-nt-status' }, t('menu.' + item.status)),
+              item.suffix === undefined || item.suffix === ''
+                ? null
+                : h('span', { className: 'sr-nt-suffix' }, item.suffix),
+            ),
+            h('span', { className: 'sr-nt-title' }, item.title),
+            item.subagents > 0
+              ? h('span', { className: 'sr-nt-meta' },
+                String(item.subagents) + ' ' + t('launcher.subagents'))
+              : null,
+          ),
+        )
+
+        const hiddenCards = deck.hidden.map(item => h('li', { key: item.id },
           h('button', {
             type: 'button',
-            className: 'sr-lx-trigger',
-            'aria-haspopup': 'dialog',
-            'aria-expanded': open ? 'true' : 'false',
-            'aria-label': t('launcher.open', { n: String(total) }),
-            title: t('launcher.open', { n: String(total) }),
-            onClick: () => setOpen(value => !value),
+            className: 'sr-nt-item',
+            'data-sr-notice': item.id,
+            'data-sr-status': item.status,
+            title: item.title + (item.suffix || ''),
+            onClick: () => openSession(item.id),
           },
-            h('span', { className: 'sr-lx-blink' }, launcherGlyph(15)),
-            h('span', { className: 'sr-lx-count' }, String(total)),
+            h('span', { className: 'sr-nt-item-dot', 'aria-hidden': 'true' }),
+            h('span', { className: 'sr-nt-item-title' }, item.title),
+            h('span', { className: 'sr-nt-item-status' }, t('menu.' + item.status)),
+            item.suffix === undefined || item.suffix === ''
+              ? null
+              : h('span', { className: 'sr-nt-item-suffix' }, item.suffix),
           ),
-          h('div', {
-            className: 'sr-lx-card',
-            role: 'dialog',
-            'aria-label': t('launcher.title'),
-          },
-            h('div', { className: 'sr-lx-body' }, rows),
-            h('div', { className: 'sr-lx-foot' },
+        ))
+
+        return h('div', {
+          'data-sr-launcher': '',
+          // The stack is the page's guest, not its furniture: it lives at the
+          // viewport's top-right and never pushes anything aside.
+          'data-sr-stack': '',
+          'data-sr-count': String(total),
+        },
+          cards.length === 0 ? null : h('div', { className: 'sr-nt-stack' }, cards.map(renderCard)),
+          deck.hidden.length === 0
+            ? null
+            : h('div', {
+              className: 'sr-nt-more',
+              'data-sr-more': expanded ? '' : undefined,
+            },
               h('button', {
                 type: 'button',
-                className: 'sr-lx-open',
-                'data-sr-launcher-open': '',
-                onClick: openPanel,
-              }, t('launcher.goto')),
-              h('button', {
-                type: 'button',
-                className: 'sr-lx-dismiss',
-                'data-sr-launcher-dismiss': '',
-                'aria-label': t('launcher.dismiss'),
-                title: t('launcher.dismiss'),
-                onClick: () => setOpen(false),
-              }, h(IconClose, { size: 12 })),
+                className: 'sr-nt-more-btn',
+                'aria-expanded': expanded ? 'true' : 'false',
+                onClick: () => setExpanded(value => !value),
+              },
+                h('span', { className: 'sr-nt-more-label' },
+                  t('launcher.more', { n: String(deck.hidden.length) })),
+                h('span', { className: 'sr-nt-more-chevron', 'aria-hidden': 'true' }),
+              ),
+              // The fold animates through a grid track, so the browser works
+              // out the real height and nothing measures the DOM to animate.
+              h('div', { className: 'sr-nt-fold' },
+                h('div', { className: 'sr-nt-fold-inner' },
+                  h('ul', { className: 'sr-nt-list' }, hiddenCards),
+                ),
+              ),
             ),
-          ),
         )
       })
       return SessionRadarLauncher
@@ -1427,17 +1478,17 @@ window.__ModuleLoader__.load({
             key: PANEL_ID,
           }, Panel))
 
-          // The floating second entry rides the conversation header's utility
-          // row -- the `...` menu's own row. The corner seat is single-kind and
-          // already owned by the sidebar-toggle button, so it cannot host us.
-          // That row is a plain flex container and the shell's `...` button is
-          // its last child, which is why the entry carries a positive `order`
-          // in the stylesheet: source order alone would put it to the LEFT of
-          // the menu instead of at the right end of the cluster.
+          // The notification deck is hosted by the conversation header's
+          // utility row. That slot is session-scoped, so the session catalog is
+          // guaranteed live when it renders; the deck styles itself as a
+          // position-fixed stack, so riding the row costs the header no layout.
+          // The shell's overlay layer was tried first and rejected: it renders
+          // at root scope before the catalog is populated, and its snapshot
+          // never updated afterwards, leaving the deck with an empty list.
           safeInject('conversation.session.header.utilities', () => ctx.slots.register({
             name: 'conversation.session.header.utilities',
-            id: 'session-radar-launcher',
-            order: LAUNCHER_ORDER,
+            id: 'session-radar-notifications',
+            order: NOTIFY_SLOT_ORDER,
             locale: NS,
           }, Launcher))
 
@@ -1472,8 +1523,9 @@ window.__ModuleLoader__.load({
         badgeTone: state.badgeTone,
         menuStatusOf: state.menuStatusOf,
         menuLabelText: state.menuLabelText,
-        launcherActions,
-        launcherSessions,
+        notifyDeck,
+        disambiguateTitles,
+        NOTIFY_VISIBLE,
         makeLauncher,
         cardScenes: runner.cardScenes,
         cardArt: runner.cardArt,
