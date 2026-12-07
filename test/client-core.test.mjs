@@ -1633,6 +1633,56 @@ test('launcher: present only while a status is live, and lists exactly those', (
   assert.deepEqual(core.launcherActions({ failed: 3, unreadFailed: 0, unread: 0 }), [])
 })
 
+test('launcherSessions: names every session behind each live status', () => {
+  // The card has to answer "which three", not only "three". Rows are listed
+  // under their own status, and a session that is both running and unread
+  // appears once in each list rather than twice in one.
+  const model = {
+    groups: [
+      {
+        id: 'w-a',
+        sessions: [
+          { id: 'r1', displayTitle: 'Runner one', updatedAt: NOW - 100 },
+          { id: 'r2', displayTitle: 'Runner two', updatedAt: NOW - 200 },
+          { id: 'd1', displayTitle: 'Done one', updatedAt: NOW - 300 },
+          { id: 'p1', displayTitle: 'Waiting one', updatedAt: NOW - 400 },
+        ],
+      },
+    ],
+  }
+  const list = {
+    ids: ['r1', 'r2', 'd1', 'p1'],
+    byId: model.groups[0].sessions.reduce((out, row) => ({ ...out, [row.id]: row }), {}),
+  }
+  const statusMap = new Map([
+    ['r1', { running: true }],
+    ['r2', { running: true }],
+    ['p1', { running: true, pendingInteraction: { kind: 'question' } }],
+  ])
+  const read = { loaded: true, baseline: NOW - 1000, outcomes: { d1: { kind: 'completed', at: NOW - 300, seq: 1 } }, read: {} }
+
+  const groups = core.launcherSessions(model, read, list, statusMap)
+  assert.deepEqual(groups.pending.map(s => s.id), ['p1'])
+  assert.deepEqual(groups.running.map(s => s.id), ['r1', 'r2'])
+  assert.deepEqual(groups.unread.map(s => s.id), ['d1'])
+  // Titles come from the same resolver the rows use, so the card and the panel
+  // never disagree about what a session is called.
+  assert.equal(groups.running[0].title, 'Runner one')
+
+  // The same session is never listed twice inside one status.
+  const dup = core.launcherSessions(
+    { groups: [{ id: 'w', sessions: [{ id: 'x', displayTitle: 'X' }, { id: 'x', displayTitle: 'X' }] }] },
+    { loaded: true, baseline: 0, outcomes: {}, read: {} },
+    { ids: ['x'], byId: { x: { id: 'x', displayTitle: 'X' } } },
+    new Map([['x', { running: true }]]),
+  )
+  assert.deepEqual(dup.running.map(s => s.id), ['x'])
+
+  // A missing model is an empty card, never a throw.
+  const none = core.launcherSessions(undefined, undefined, undefined, undefined)
+  assert.deepEqual(none, { pending: [], running: [], unread: [] })
+})
+
 test('apply: registers both seats with the shared panel id and releases everything', async () => {
   const calls = []
   const cleanups = []

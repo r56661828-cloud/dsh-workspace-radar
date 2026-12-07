@@ -161,6 +161,49 @@ window.__ModuleLoader__.load({
     const LAUNCHER_ACTIONS = ['pending', 'running', 'unread']
 
     /**
+     * Which sessions sit behind each live status, so the floating card can name
+     * them instead of only counting them.
+     *
+     * "Three sessions running" is a number; "which three" is the question the
+     * card actually has to answer, because the reader is standing in one of
+     * them and wants to know what the others are. Statuses are re-derived here
+     * from the same pure helpers the panel uses -- the view model's group rows
+     * are raw catalog rows, deliberately undecorated -- so the card and the
+     * page cannot disagree about who is in which bucket.
+     * @param model - the model's groups, possibly absent.
+     * @param read - the read ledger mirror, for the unread rule.
+     * @param list - the session catalog snapshot, for subagent counts.
+     * @param statusMap - live session status, for running/pending.
+     * @returns `{ pending, running, unread }` arrays of `{ id, title }`.
+     */
+    function launcherSessions(model, read, list, statusMap) {
+      const groups = isRecord(model) && Array.isArray(model.groups) ? model.groups : []
+      const outcomes = isRecord(read) && isRecord(read.outcomes) ? read.outcomes : {}
+      const out = { pending: [], running: [], unread: [] }
+      const seen = { pending: new Set(), running: new Set(), unread: new Set() }
+      for (const group of groups) {
+        const rows = isRecord(group) && Array.isArray(group.sessions) ? group.sessions : []
+        for (const row of rows) {
+          if (!isRecord(row) || typeof row.id !== 'string') continue
+          const subagentCount = runningSubagentCount(list, row.id, statusMap)
+          const status = statusOf(row, outcomes, statusMap, subagentCount)
+          const kinds = []
+          // Subagents fold into running here for the same reason they do in
+          // the counts: the card is a summary, and the panel keeps them apart.
+          if (status === 'pending') kinds.push('pending')
+          if (status === 'running' || status === 'subagent') kinds.push('running')
+          if (isUnreadRow(row, read, statusMap, subagentCount, outcomes)) kinds.push('unread')
+          for (const kind of kinds) {
+            if (seen[kind].has(row.id)) continue
+            seen[kind].add(row.id)
+            out[kind].push({ id: row.id, title: titleOf(row) })
+          }
+        }
+      }
+      return out
+    }
+
+    /**
      * Which statuses the floating entry has something to report, in the order
      * the sidebar entry ranks them.
      *
@@ -1007,18 +1050,47 @@ window.__ModuleLoader__.load({
      */
     function makeLauncher(store, ctx, t) {
       const SessionRadarLauncher = React.memo(function SessionRadarLauncher() {
-        const { model } = useRadarData(store, ctx, undefined)
+        const { model, list, read, statusMap } = useRadarData(store, ctx, undefined)
         const actions = launcherActions(model.counts)
-        const [open, setOpen] = React.useState(false)
+        // Open by default. The card is the entry's whole reason to exist, so
+        // hiding it behind a click would make the header control the only
+        // thing anyone ever sees of it.
+        //
+        // Closing is the reader's call, and it has to STICK: once dismissed,
+        // the card must not reopen by itself while the same statuses are still
+        // live -- otherwise it is a box that keeps coming back and the dismiss
+        // button is a lie. So the intent lives in a ref rather than being
+        // derived from `open`, and it is cleared only when the entry has
+        // nothing left to report: the next time the radar has news, the card
+        // arrives open again, which is the moment auto-open is worth having.
+        const [open, setOpen] = React.useState(true)
+        const dismissed = React.useRef(false)
         const rootRef = React.useRef(null)
 
+        const empty = actions.length === 0
         // The entry can lose its last reason while the card is open (a session
         // finishes, the last unread is read elsewhere). Leaving the card up
-        // would be a box describing a state that no longer exists.
-        const empty = actions.length === 0
+        // would be a box describing a state that no longer exists, and it also
+        // ends the dismissal stint: the card has nothing to say, so the next
+        // time it has news it may arrive open again.
         React.useEffect(() => {
-          if (empty && open) setOpen(false)
-        }, [empty, open])
+          if (!empty) return
+          dismissed.current = false
+          setOpen(false)
+        }, [empty])
+
+        const close = () => {
+          dismissed.current = true
+          setOpen(false)
+        }
+        // Leaving on purpose -- opening the panel or a session -- is not a
+        // dismissal. Marking it as one would silence the card for the whole
+        // rest of this stint, which is precisely the reader who just proved
+        // they care.
+        const leave = () => {
+          dismissed.current = false
+          setOpen(false)
+        }
 
         // Dismissal is the host's own gesture, not a bespoke listener: a
         // pointerdown anywhere outside the root, or Escape, closes the card.
@@ -1030,10 +1102,10 @@ window.__ModuleLoader__.load({
             const root = rootRef.current
             if (root === null) return
             if (typeof root.contains === 'function' && root.contains(event.target)) return
-            setOpen(false)
+            close()
           }
           const onKeyDown = event => {
-            if (event.key === 'Escape') setOpen(false)
+            if (event.key === 'Escape') close()
           }
           document.addEventListener('pointerdown', onPointerDown, true)
           document.addEventListener('keydown', onKeyDown)
@@ -1047,31 +1119,69 @@ window.__ModuleLoader__.load({
 
         const primary = actions[0]
         const total = actions.reduce((sum, item) => sum + item.count, 0)
+        const sessionsByStatus = launcherSessions(model, read, list, statusMap)
         const openPanel = () => {
           try {
             ctx.layout.selectPanel(PANEL_ID)
           } catch (error) {
             console.warn('[session-radar] failed to open the panel', error)
           }
-          setOpen(false)
+          leave()
+        }
+        const openSession = id => {
+          try {
+            store.markRead([{ id, at: readMarkFor({ id, updatedAt: Date.now() }, read.outcomes) }])
+          } catch {}
+          try {
+            ctx.uiWorkspace.openSession(id)
+          } catch (error) {
+            console.warn('[session-radar] failed to open session', id, error)
+          }
+          leave()
         }
         // The card lists the statuses that are live, each with the figure it
         // would draw on the panel's own card. One line per status, ranked the
         // same way the sidebar entry ranks them, so the two never disagree.
-        const rows = actions.map(action => h('div', {
-          key: action.status,
-          className: 'sr-lx-row',
-          'data-sr-row': action.status,
-        },
-          h('div', { className: 'sr-lx-copy' },
-            h('div', { className: 'sr-lx-head' },
-              h('span', { className: 'sr-lx-status' }, t('menu.' + action.status)),
-              h('span', { className: 'sr-lx-title' }, t('status.' + action.status)),
+        // Under each status, the sessions themselves: a count answers "how
+        // many", and the question while you are inside one of them is "which".
+        const rows = actions.map(action => {
+          const statusSessions = sessionsByStatus[action.status] || []
+          // The figure belongs to the status heading, not to the first session
+          // in the list -- it says what state the group is in, not whose turn
+          // it is.
+          const sessionList = statusSessions.length === 0
+            ? null
+            : h('ul', { className: 'sr-lx-list' },
+              statusSessions.map(session => h('li', { key: session.id },
+                h('button', {
+                  type: 'button',
+                  className: 'sr-lx-item',
+                  'data-sr-session': session.id,
+                  title: session.title,
+                  onClick: () => openSession(session.id),
+                },
+                  h('span', { className: 'sr-lx-item-dot', 'aria-hidden': 'true' }),
+                  h('span', { className: 'sr-lx-item-title' }, session.title),
+                ),
+              )),
+            )
+          return h('div', {
+            key: action.status,
+            className: 'sr-lx-row',
+            'data-sr-row': action.status,
+          },
+            h('div', { className: 'sr-lx-row-head' },
+              h('div', { className: 'sr-lx-copy' },
+                h('div', { className: 'sr-lx-head' },
+                  h('span', { className: 'sr-lx-status' }, t('menu.' + action.status)),
+                  h('span', { className: 'sr-lx-title' }, String(action.count) + ' ' + t('launcher.sessions')),
+                ),
+              ),
+              launcherFigure(action.status),
             ),
-            h('p', { className: 'sr-lx-meta' }, String(action.count) + ' ' + t('launcher.sessions')),
-          ),
-          launcherFigure(action.status),
-        ))
+            sessionList,
+          )
+        })
 
         return h('div', {
           ref: rootRef,
@@ -1363,6 +1473,7 @@ window.__ModuleLoader__.load({
         menuStatusOf: state.menuStatusOf,
         menuLabelText: state.menuLabelText,
         launcherActions,
+        launcherSessions,
         makeLauncher,
         cardScenes: runner.cardScenes,
         cardArt: runner.cardArt,

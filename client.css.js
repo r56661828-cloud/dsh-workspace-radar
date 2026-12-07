@@ -1223,7 +1223,7 @@ window.__ModuleLoader__.load({
   top: calc(100% + 10px);
   right: 0;
   z-index: 40;
-  width: 248px;
+  width: 272px;
   max-width: calc(100vw - 24px);
   box-sizing: border-box;
   padding: 10px 10px 9px;
@@ -1275,15 +1275,26 @@ window.__ModuleLoader__.load({
   flex-direction: column;
   gap: 2px;
 }
-/* One line per live status: copy on the left, the figure on the right. The
-   row is a flex pair rather than a grid so a long status word truncates the
-   title instead of pushing the stage off the card. */
+/* One block per live status. The heading is a flex pair -- copy on the left,
+   the figure on the right -- so a long status word truncates the label
+   instead of pushing the stage off the card. The session list hangs below it,
+   indented under the label, because the names belong to that status rather
+   than to the card as a whole. */
 [data-sr-launcher] .sr-lx-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 2px 5px 6px;
+  border-radius: 7px;
+}
+[data-sr-launcher] .sr-lx-row + .sr-lx-row {
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  padding-top: 7px;
+}
+[data-sr-launcher] .sr-lx-row-head {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 2px 4px 6px;
-  border-radius: 7px;
 }
 [data-sr-launcher] .sr-lx-copy {
   display: flex;
@@ -1301,12 +1312,69 @@ window.__ModuleLoader__.load({
 [data-sr-launcher] .sr-lx-title {
   margin: 0;
   overflow: hidden;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
+  color: var(--sr-lx-quiet);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
   flex: 1 1 auto;
+}
+/* The sessions behind a status. Rows, not chips: each one is a link to that
+   session, and a row can carry a name as long as the card is wide. */
+[data-sr-launcher] .sr-lx-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 2px 0 0;
+  /* Indented past the colour rail so the names line up under the badge. */
+  padding: 0 0 0 12px;
+  list-style: none;
+  max-height: 132px;
+  overflow-y: auto;
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+[data-sr-launcher] .sr-lx-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  /* Inherit the tone from the row, which set it from the status. */
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+[data-sr-launcher] .sr-lx-item:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--sr-lx-ink);
+}
+[data-sr-launcher] .sr-lx-item:focus-visible {
+  outline: 1px solid var(--dsw-alias-brand-primary);
+  outline-offset: -1px;
+}
+/* A dim state dot: the row already carries the colour, so this only has to
+   anchor the eye at the start of each name. */
+[data-sr-launcher] .sr-lx-item-dot {
+  flex: none;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--sr-lx-tone);
+  opacity: 0.75;
+}
+[data-sr-launcher] .sr-lx-item-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 /* The status word carries the tone; the title itself stays neutral, because a
    coloured title would compete with the figures for attention. */
@@ -1319,13 +1387,6 @@ window.__ModuleLoader__.load({
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.02em;
-}
-[data-sr-launcher] .sr-lx-meta {
-  margin: 2px 0 0;
-  padding-left: 6px;
-  color: var(--sr-lx-quiet);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
 }
 /* Head on the left, stage on the right: the figures get a fixed 74 x 56 slot
    so a title that wraps cannot squash them out of shape. */
