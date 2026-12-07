@@ -81,7 +81,29 @@ effect、应用 setState 后重渲染，并校验**每次渲染的 hook 数量�
 **规则**：任何"列出会话"的新界面，都要和面板共用同一套筛选（顶层、未归档），
 否则两处数字一对不上，用户第一句话就是「你这些是哪来的」。
 
-## 8. 页头高度只能实测，`--dsh-frame-*` 在 Web 下是空的
+## 8. 口径分歧靠结构解决，不靠自觉
+
+同一类问题在这一个功能里出现了三次：子会话被当成独立会话（57 vs 0）、
+状态标签（待确认 vs 进行中）、以及面板与通知卡各写一遍过滤规则。
+
+现在的约束是两条共享函数，**新增任何「列出会话」的界面都必须走它们**：
+
+| 函数 | 位置 | 约束 |
+|---|---|---|
+| `catalogRows(list, workspaces)` | `client.state.js` | 哪些会话可被列出：顶层、非空、未归档、去重。面板的 `buildViewModel` 与通知卡都调用它 |
+| `notifyKind(status, unread)` | `client.state.js` | 状态如何投影成通知种类。`subagent → running` 是唯一允许的差异，写在这里而不是散在组件里 |
+
+配套的 `panel and deck agree on every session` 测试用一份刁钻语料（子会话、
+空白、归档、pending、running、未读成功/失败、已读）同时渲染两个界面，断言：
+
+1. deck 出现的会话必须在面板里
+2. 两边状态一致（除 `subagent → running` 这条明示映射）
+3. 不合格的会话两边都没有
+
+注意：**测试只覆盖它枚举到的形状**，真正拦住写错的是共享函数——
+没有第二处可以自己过滤的地方。
+
+## 9. 页头高度只能实测，`--dsh-frame-*` 在 Web 下是空的
 
 想在会话页头下方定位浮动 UI 时，`--dsh-frame-overlay-top`、`--dsh-frame-top-clearance`、
 `--dsh-frame-chrome-top` 三个变量在 Web 构建里**都是空字符串**，不能当基准。
@@ -108,7 +130,7 @@ effect、应用 setState 后重渲染，并校验**每次渲染的 hook 数量�
 `margin-top: -10px` + `padding-top: 10px` 向上顶进标题行，取它会把起点
 量早 10px。
 
-## 9. `git checkout <file>` 会清空未提交改动
+## 10. `git checkout <file>` 会清空未提交改动
 
 调试到一半执行它「回滚一小处」，整个文件的当天改动全部退回上次提交。
 `git checkout .` / `git restore` 同理。调试期只用精确 `edit`，需要备份就

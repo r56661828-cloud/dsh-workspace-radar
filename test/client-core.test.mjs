@@ -1896,6 +1896,125 @@ test('deck render: the shell status stream turns "running" into "waiting on you"
   }
 })
 
+test('panel and deck agree on every session', async () => {
+  // The consistency test the drift kept asking for. It renders BOTH surfaces
+  // from one corpus, so a rule applied on one side and not the other fails
+  // here instead of in front of the reader.
+  //
+  // The corpus is deliberately awkward: a subagent child, a blank session, an
+  // archived one, a pending one, a running one, an unread failure, an unread
+  // completion and a plain read session.
+  const previousFetch = globalThis.fetch
+  const rows = [
+    { id: 'parent-run', displayTitle: 'Running parent', running: true, updatedAt: NOW - 100, cwd: '/p/a' },
+    { id: 'child', displayTitle: 'Child', origin: 'subagent', running: true, updatedAt: NOW - 50 },
+    { id: 'waiting', displayTitle: 'Waiting', running: true, updatedAt: NOW - 200, cwd: '/p/a' },
+    { id: 'unread-ok', displayTitle: 'Done unread', updatedAt: NOW - 300, cwd: '/p/b' },
+    { id: 'unread-bad', displayTitle: 'Failed unread', updatedAt: NOW - 400, cwd: '/p/b' },
+    { id: 'read-one', displayTitle: 'Already read', updatedAt: NOW - 500, cwd: '/p/b' },
+    { id: 'blank-one', displayTitle: '', blank: true, updatedAt: NOW - 600 },
+    { id: 'archived-one', displayTitle: 'Archived', updatedAt: NOW - 700, cwd: '/p/c' },
+  ]
+  const outcomes = {
+    'unread-ok': { kind: 'completed', at: NOW - 300, seq: 1 },
+    'unread-bad': { kind: 'error', at: NOW - 400, seq: 2 },
+    'read-one': { kind: 'completed', at: NOW - 500, seq: 3 },
+    'archived-one': { kind: 'completed', at: NOW - 700, seq: 4 },
+  }
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({ version: 1, baseline: NOW - 1000, read: { 'read-one': NOW }, outcomes }),
+  })
+  const byId = {}
+  for (const row of rows) byId[row.id] = row
+  const registered = {}
+  const cleanups = []
+  const ctx = {
+    effect(fn) { const c = fn(); if (typeof c === 'function') cleanups.push(c); return c },
+    locale: { bind: () => key => key, register: () => () => {} },
+    sessions: {
+      list: { getSnapshot: () => ({ ids: rows.map(r => r.id), byId, phase: 'ready' }), subscribe: () => () => {} },
+      refresh: async () => {},
+    },
+    workspaces: {
+      list: {
+        getSnapshot: () => ({
+          items: [{ workspaceId: 'w-a', title: 'A', path: '/p/a', sessionIds: ['parent-run', 'waiting', 'child'] }],
+          archivedSessionIds: ['archived-one'],
+          pinnedSessionIds: [],
+        }),
+        subscribe: () => () => {},
+      },
+    },
+    layout: { panelInfo: { getSnapshot: () => ({ activePanelId: null }), subscribe: () => () => {} } },
+    uiWorkspace: { openSession() {} },
+    slots: { inject: (_n, cb) => cb(), register(o, c) { registered[o.name] = c; return () => {} } },
+  }
+
+  try {
+    await api.apply(ctx)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const statusMap = new Map([
+      ['parent-run', { running: true }],
+      ['waiting', { running: true, pendingInteraction: { kind: 'question' } }],
+    ])
+    const props = { useSessionStatus: selector => selector(statusMap) }
+
+    // Panel side: the model it renders from.
+    const panel = core.buildViewModel(
+      ctx.sessions.list.getSnapshot(),
+      ctx.workspaces.list.getSnapshot(),
+      { loaded: true, baseline: NOW - 1000, read: { 'read-one': NOW }, outcomes },
+      NOW,
+      statusMap,
+      undefined,
+      null,
+    )
+    const panelRows = new Map()
+    for (const group of panel.groups) {
+      for (const row of group.sessions) {
+        panelRows.set(row.id, core.statusOf(row, outcomes, statusMap, core.runningSubagentCount(ctx.sessions.list.getSnapshot(), row.id, statusMap)))
+      }
+    }
+
+    // Deck side: the cards it actually renders.
+    const deck = registered['conversation.session.header.utilities']
+    const tree = renderWithHooks(deck, props)
+    const isNotice = node => node.props != null && typeof node.props['data-sr-notice'] === 'string'
+    const cards = new Map(findNodes(tree, isNotice).map(node => [node.props['data-sr-notice'], node.props['data-sr-status']]))
+
+    // 1) Nothing the deck shows may be absent from the panel.
+    for (const id of cards.keys()) {
+      assert.ok(panelRows.has(id), 'deck shows a session the panel does not: ' + id)
+    }
+    // 2) Statuses must agree, with the one documented projection.
+    for (const [id, kind] of cards) {
+      const status = panelRows.get(id)
+      const expected = kind === 'unread' ? kind : innerKind(status)
+      assert.equal(kind, expected, 'status disagrees for ' + id + ': panel=' + status + ' deck=' + kind)
+    }
+    // 3) The ineligible sessions are in neither surface.
+    for (const id of ['child', 'blank-one', 'archived-one']) {
+      assert.ok(!panelRows.has(id), 'panel listed an ineligible session: ' + id)
+      assert.ok(!cards.has(id), 'deck listed an ineligible session: ' + id)
+    }
+    // 4) And the interesting ones are in both.
+    for (const id of ['waiting', 'unread-ok', 'unread-bad']) {
+      assert.ok(panelRows.has(id), 'panel lost ' + id)
+      assert.ok(cards.has(id), 'deck lost ' + id)
+    }
+  } finally {
+    for (const cleanup of cleanups.reverse()) cleanup()
+    globalThis.fetch = previousFetch
+  }
+
+  function innerKind(status) {
+    if (status === 'pending') return 'pending'
+    if (status === 'running' || status === 'subagent') return 'running'
+    return 'unread'
+  }
+})
+
 test('deck geometry constants match the measured DSH header', () => {
   // These are the numbers the deck falls back to when it cannot measure the
   // conversation header. They are asserted here so a DSH upgrade that changes
@@ -1916,54 +2035,47 @@ test('deck geometry constants match the measured DSH header', () => {
   assert.ok(core.NOTIFY_TOP_FALLBACK < 76)
 })
 
-test('notifyDeck: subagent children and archived sessions never notify', () => {
+test('catalogRows: one eligibility rule, shared with the panel', () => {
   // The failure this rules out: the deck iterated the whole catalog, so every
   // subagent child became its own "unread session" -- 57 cards while the panel
-  // showed 0. A child is part of its parent's work, not a session to answer.
-  const rows = [
-    { id: 'parent', displayTitle: 'Parent', updatedAt: NOW - 100 },
-    { id: 'child', displayTitle: 'Child', origin: 'subagent', updatedAt: NOW - 50 },
-    { id: 'blank', displayTitle: '', blank: true, updatedAt: NOW - 60 },
-    { id: 'archived', displayTitle: 'Archived', updatedAt: NOW - 70 },
-  ]
-  const read = {
-    loaded: true,
-    baseline: NOW - 10_000,
-    outcomes: {
-      parent: { kind: 'completed', at: NOW - 100, seq: 1 },
-      child: { kind: 'completed', at: NOW - 50, seq: 2 },
-      blank: { kind: 'completed', at: NOW - 60, seq: 3 },
-      archived: { kind: 'completed', at: NOW - 70, seq: 4 },
+  // showed 0. The rules now live here, and any surface that lists sessions is
+  // expected to come through this function.
+  const list = {
+    ids: ['parent', 'child', 'blank', 'archived', 'parent'],
+    byId: {
+      parent: { id: 'parent', displayTitle: 'Parent' },
+      child: { id: 'child', displayTitle: 'Child', origin: 'subagent' },
+      blank: { id: 'blank', displayTitle: '', blank: true },
+      archived: { id: 'archived', displayTitle: 'Archived' },
     },
-    read: {},
   }
-  const deck = core.notifyDeck(rows, read, new Map(), undefined, () => 0, key => key, new Set(['archived']))
-  assert.deepEqual(deck.items.map(i => i.id), ['parent'])
-  assert.equal(deck.total, 1)
+  const workspaces = { archivedSessionIds: ['archived'], pinnedSessionIds: [] }
+  assert.deepEqual(core.catalogRows(list, workspaces).map(r => r.id), ['parent'])
 
-  // Without the archived set it comes back -- the filter is the workspaces
-  // list's, not an accident of the rows.
-  const noArchive = core.notifyDeck(rows, read, new Map(), undefined, () => 0, key => key)
-  assert.deepEqual(noArchive.items.map(i => i.id).sort(), ['archived', 'parent'])
+  // Without the archived list the archived row comes back: that filter belongs
+  // to the workspaces snapshot, not to the row.
+  assert.deepEqual(core.catalogRows(list, { archivedSessionIds: [] }).map(r => r.id), ['parent', 'archived'])
+
+  // Garbage in, empty out -- never a throw.
+  assert.deepEqual(core.catalogRows(undefined, undefined), [])
+  assert.deepEqual(core.catalogRows({ ids: ['x'], byId: {} }, undefined), [])
 })
 
-test('notifyDeck: five cards stay loose, the rest fold into a list', () => {
-  // Eight running sessions: five cards plus a list of three, and the total
-  // still counts all eight so the fold can say "and 3 more".
-  const rows = Array.from({ length: 8 }, (_, i) => ({
-    id: 's' + i,
-    displayTitle: 'Session ' + i,
-    updatedAt: NOW - i * 10,
-  }))
-  const statusMap = new Map(rows.map(r => [r.id, { running: true }]))
-  const deck = core.notifyDeck(rows, { loaded: true, outcomes: {}, read: {} }, statusMap, undefined, () => 0)
-  assert.equal(core.NOTIFY_VISIBLE, 5)
-  assert.equal(deck.items.length, 5)
-  assert.equal(deck.hidden.length, 3)
-  assert.equal(deck.total, 8)
-  // Newest first inside the status, so the deck does not reshuffle on a poll.
-  assert.deepEqual(deck.items.map(i => i.id), ['s0', 's1', 's2', 's3', 's4'])
-  assert.deepEqual(deck.hidden.map(i => i.id), ['s5', 's6', 's7'])
+test('notifyKind: the one intended status projection, stated once', () => {
+  // pending outranks everything: it is the only state that is actually waiting
+  // for the reader.
+  assert.equal(core.notifyKind('pending', false), 'pending')
+  assert.equal(core.notifyKind('pending', true), 'pending')
+  // A subagent still working is the same prompt as a running parent. This is
+  // the ONE place the deck deliberately differs from the panel's own row
+  // status, and it is asserted here so the difference stays intentional.
+  assert.equal(core.notifyKind('running', false), 'running')
+  assert.equal(core.notifyKind('subagent', false), 'running')
+  // Finished and unread is worth a card; finished and read is not.
+  assert.equal(core.notifyKind('done', true), 'unread')
+  assert.equal(core.notifyKind('failed', true), 'unread')
+  assert.equal(core.notifyKind('done', false), null)
+  assert.equal(core.notifyKind('unknown', false), null)
 })
 
 test('deck render: five loose cards plus a fold, and nothing while the radar panel is open', async () => {

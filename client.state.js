@@ -784,6 +784,68 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * The sessions any surface may show, in catalog order.
+     *
+     * One definition, used by the panel AND by the notification deck. The
+     * rules lived in two places once and drifted: the deck listed 57 cards
+     * while the panel said "unread 0", because only the panel dropped subagent
+     * children and archived sessions. Any new surface that lists sessions must
+     * come through here rather than iterating `list.ids` itself.
+     *
+     * Rules:
+     *   - top level only (`origin !== 'subagent'`, not `blank`): a child is
+     *     part of its parent's work, not a session the reader can answer
+     *   - archived sessions are out of the working set
+     *   - first occurrence of an id wins, so a duplicated id cannot double-count
+     * @param listSnapshot - `ctx.sessions.list` snapshot.
+     * @param workspaces - the workspaces list snapshot, for archived ids.
+     * @returns the eligible rows in catalog order.
+     */
+    function catalogRows(listSnapshot, workspaces) {
+      const list = asListSnapshot(listSnapshot)
+      const archived = isRecord(workspaces) && Array.isArray(workspaces.archivedSessionIds)
+        ? workspaces.archivedSessionIds
+        : []
+      const gone = new Set(archived.filter(id => typeof id === 'string'))
+      const rows = []
+      const seen = new Set()
+      for (const row of sessionRows(list)) {
+        if (!isTopLevelEntry(row)) continue
+        const id = typeof row.id === 'string' ? row.id : ''
+        if (id === '' || seen.has(id) || gone.has(id)) continue
+        seen.add(id)
+        rows.push(row)
+      }
+      return rows
+    }
+
+    /**
+     * What a session "wants" from the reader, as the notification deck ranks it.
+     *
+     * Deliberately a mapping over `statusOf` rather than a second opinion: the
+     * panel and the deck must never disagree about a session, so both derive
+     * from the same status and only the projection differs. The one intended
+     * difference is documented here instead of hiding in two components:
+     *
+     *   status 'subagent' -> 'running'   the parent's turn is over but its
+     *                                    children are still working, and the
+     *                                    prompt to go look is the same one
+     *   status 'pending'  -> 'pending'   waiting on you wins over everything
+     *   unread            -> 'unread'    finished and nobody has looked yet
+     *
+     * @param status - result of `statusOf`.
+     * @param unread - result of `isUnreadRow`.
+     * @returns `pending` / `running` / `unread` / null when there is nothing
+     *   to report.
+     */
+    function notifyKind(status, unread) {
+      if (status === 'pending') return 'pending'
+      if (status === 'running' || status === 'subagent') return 'running'
+      if (unread === true) return 'unread'
+      return null
+    }
+
+    /**
      * Turn a session-list snapshot into an array of rows.
      * @param list - `ctx.sessions.list` snapshot.
      * @returns the rows in catalog order.
@@ -1057,7 +1119,9 @@ window.__ModuleLoader__.load({
      */
     function buildViewModel(listSnapshot, workspaces, readState, now, statusMap, order, filter) {
       const list = asListSnapshot(listSnapshot)
-      const rows = sessionRows(list)
+      // The panel and the notification deck share this selection; see the
+      // rules on catalogRows.
+      const rows = catalogRows(list, workspaces)
       const view = normalizeReadState(readState, now)
       const archived = isRecord(workspaces) && Array.isArray(workspaces.archivedSessionIds)
         ? workspaces.archivedSessionIds
@@ -1286,6 +1350,7 @@ window.__ModuleLoader__.load({
       sessionRows, byUpdatedDesc, latestUpdatedAt, groupSessions, rankOf,
       orderSessions, groupCounts, orderGroups, moveGroupId, sanitizeFilter,
       buildViewModel, badgeTone, menuStatusOf, menuLabelText,
+      catalogRows, notifyKind,
       prefersReducedMotion, pad2, formatDate, formatRelative,
       mainViewSessionId, baseName, titleOf,
     }
