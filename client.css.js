@@ -1123,6 +1123,10 @@ window.__ModuleLoader__.load({
   /* The gap between stacked cards, and the height reserved at the top for the
      frame chrome. Both are read by the offset maths below. */
   --sr-nt-gap: 8px;
+  /* Fallback only: the deck measures the conversation header on mount and
+     writes the real value here (see the layout effect in client.js). The
+     shell's own --dsh-frame-* variables are empty on the web build, so they
+     cannot be relied on. */
   --sr-nt-top: max(12px, var(--dsh-frame-overlay-top, 12px));
   position: fixed;
   top: var(--sr-nt-top);

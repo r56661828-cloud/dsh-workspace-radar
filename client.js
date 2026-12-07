@@ -1128,7 +1128,7 @@ window.__ModuleLoader__.load({
      * @returns a memoized deck component.
      */
     function makeLauncher(store, ctx, t) {
-      const SessionRadarLauncher = React.memo(function SessionRadarLauncher() {
+      const SessionRadarLauncher = React.memo(function SessionRadarLauncher(props) {
         // Read the two stores this surface needs directly instead of going
         // through useRadarData.
         //
@@ -1205,6 +1205,34 @@ window.__ModuleLoader__.load({
         const total = deck.total
         const nothing = total === 0 || radarOpen
 
+        // Park the stack below the conversation header rather than at the top
+        // of the viewport.
+        //
+        // The shell's `--dsh-frame-*` variables are empty on the web build, so
+        // the offset has to be measured. The header carries no stable data
+        // attribute of its own, but the corner seat inside it does, and from
+        // there `[data-window-drag]` is the bar itself. Measured rather than
+        // hardcoded: the bar grows with platform chrome, fullscreen state and
+        // the tab row.
+        const rootRef = React.useRef(null)
+        React.useEffect(() => {
+          if (nothing) return undefined
+          const node = rootRef.current
+          if (node === null) return undefined
+          const corner = document.querySelector('[data-conversation-header-corner]')
+          const header = corner === null ? null : corner.closest('[data-window-drag]')
+          if (header === null) return undefined
+          const apply = () => {
+            const bottom = header.getBoundingClientRect().bottom
+            if (bottom > 0) node.style.setProperty('--sr-nt-top', Math.round(bottom + 10) + 'px')
+          }
+          apply()
+          if (typeof ResizeObserver !== 'function') return undefined
+          const observer = new ResizeObserver(apply)
+          observer.observe(header)
+          return () => observer.disconnect()
+        }, [nothing])
+
         // A card that leaves the deck takes the expanded list with it when it
         // was the last reason the list existed.
         React.useEffect(() => {
@@ -1269,6 +1297,7 @@ window.__ModuleLoader__.load({
         ))
 
         return h('div', {
+          ref: rootRef,
           'data-sr-launcher': '',
           // The stack is the page's guest, not its furniture: it lives at the
           // viewport's top-right and never pushes anything aside.

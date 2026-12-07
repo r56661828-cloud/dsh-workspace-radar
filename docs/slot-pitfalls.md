@@ -81,7 +81,21 @@ effect、应用 setState 后重渲染，并校验**每次渲染的 hook 数量�
 **规则**：任何"列出会话"的新界面，都要和面板共用同一套筛选（顶层、未归档），
 否则两处数字一对不上，用户第一句话就是「你这些是哪来的」。
 
-## 8. `git checkout <file>` 会清空未提交改动
+## 8. 页头高度只能实测，`--dsh-frame-*` 在 Web 下是空的
+
+想在会话页头下方定位浮动 UI 时，`--dsh-frame-overlay-top`、`--dsh-frame-top-clearance`、
+`--dsh-frame-chrome-top` 三个变量在 Web 构建里**都是空字符串**，不能当基准。
+
+页头本身也没有稳定的 data 属性（只有 `class="wSkVaW_header"`，前缀是构建哈希）。
+可以走的路径：页头内部的右下角座位带 `data-conversation-header-corner`，
+从它 `closest('[data-window-drag]')` 拿到的就是那条 bar。
+
+实测（1920×846，非全屏 Web）：`top: 0`、`bottom: 76`、`height: 76`
+（`titleRow` 30 + `tabs` 25 + 上内边距 10 + 下边距）。
+
+**量 bottom 而不是 height**：全屏/带平台 chrome 时这条 bar 不一定从 y=0 开始。
+
+## 9. `git checkout <file>` 会清空未提交改动
 
 调试到一半执行它「回滚一小处」，整个文件的当天改动全部退回上次提交。
 `git checkout .` / `git restore` 同理。调试期只用精确 `edit`，需要备份就
