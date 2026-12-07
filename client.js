@@ -187,15 +187,23 @@ window.__ModuleLoader__.load({
      * @param activeId - the session the main view is showing, or undefined.
      * @param subagentsOf - `(id) => count` for running direct children.
      * @param t - namespace-bound translate function, for the time suffix.
+     * @param archived - session ids the workspaces list has archived.
      * @returns `{ items, hidden, total }` where `items` are the first
      *   `NOTIFY_VISIBLE` notifications and `hidden` the remainder.
      */
-    function notifyDeck(rows, read, statusMap, activeId, subagentsOf, t) {
+    function notifyDeck(rows, read, statusMap, activeId, subagentsOf, t, archived) {
       const outcomes = isRecord(read) && isRecord(read.outcomes) ? read.outcomes : {}
       const countOf = typeof subagentsOf === 'function' ? subagentsOf : () => 0
+      const gone = archived instanceof Set ? archived : new Set()
       const items = []
       for (const row of Array.isArray(rows) ? rows : []) {
         if (!isRecord(row) || typeof row.id !== 'string') continue
+        // Same catalog rules the panel uses, and for the same reason: a
+        // subagent child is part of its parent's work, not a session the
+        // reader can go and answer. Without this the deck announced every
+        // child as its own unread session -- 57 cards for a panel showing 0.
+        if (!isTopLevelEntry(row)) continue
+        if (gone.has(row.id)) continue
         // The session on screen is the one being answered; announcing it is
         // noise. This single line is the entire close rule.
         if (row.id === activeId) continue
@@ -253,6 +261,7 @@ window.__ModuleLoader__.load({
      * truncation and the suffix without.
      * @param items - the ranked list, mutated in place.
      * @param t - namespace-bound translate function, for the time suffix.
+     * @param archived - session ids the workspaces list has archived.
      */
     function disambiguateTitles(items, t) {
       const counts = new Map()
@@ -1130,6 +1139,7 @@ window.__ModuleLoader__.load({
         // not need that live stream: running and pending are both readable from
         // the catalog snapshot plus the host ledger, which is what it uses.
         const list = useStore(ctx.sessions.list)
+        const workspaces = useStore(ctx.workspaces.list)
         const read = useStore(store)
         const statusMap = EMPTY_STATUS
         const [expanded, setExpanded] = React.useState(false)
@@ -1168,6 +1178,16 @@ window.__ModuleLoader__.load({
           [list, statusMap],
         )
 
+        // Archived sessions are out of the catalog's working set; the panel
+        // already hides them, so the deck must not contradict it.
+        const archived = React.useMemo(() => {
+          const snapshot = workspaces
+          const ids = isRecord(snapshot) && Array.isArray(snapshot.archivedSessionIds)
+            ? snapshot.archivedSessionIds
+            : []
+          return new Set(ids.filter(id => typeof id === 'string'))
+        }, [workspaces])
+
         const deck = React.useMemo(() => {
           const snapshot = list
           if (!isRecord(snapshot) || !Array.isArray(snapshot.ids)) {
@@ -1178,7 +1198,7 @@ window.__ModuleLoader__.load({
             const row = snapshot.byId[id]
             if (isRecord(row)) rows.push(row)
           }
-          return notifyDeck(rows, read, statusMap, activeId, subagentsOf, t)
+          return notifyDeck(rows, read, statusMap, activeId, subagentsOf, t, archived)
         }, [list, read, statusMap, activeId, subagentsOf])
 
         const cards = deck.items

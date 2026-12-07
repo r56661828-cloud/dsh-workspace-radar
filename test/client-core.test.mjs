@@ -1844,6 +1844,37 @@ test('notifyDeck: labels stay unique even when workspace and day also collide', 
   for (const suffix of suffixes) assert.ok(!suffix.includes('ontology-data'), 'redundant folder omitted: ' + suffix)
 })
 
+test('notifyDeck: subagent children and archived sessions never notify', () => {
+  // The failure this rules out: the deck iterated the whole catalog, so every
+  // subagent child became its own "unread session" -- 57 cards while the panel
+  // showed 0. A child is part of its parent's work, not a session to answer.
+  const rows = [
+    { id: 'parent', displayTitle: 'Parent', updatedAt: NOW - 100 },
+    { id: 'child', displayTitle: 'Child', origin: 'subagent', updatedAt: NOW - 50 },
+    { id: 'blank', displayTitle: '', blank: true, updatedAt: NOW - 60 },
+    { id: 'archived', displayTitle: 'Archived', updatedAt: NOW - 70 },
+  ]
+  const read = {
+    loaded: true,
+    baseline: NOW - 10_000,
+    outcomes: {
+      parent: { kind: 'completed', at: NOW - 100, seq: 1 },
+      child: { kind: 'completed', at: NOW - 50, seq: 2 },
+      blank: { kind: 'completed', at: NOW - 60, seq: 3 },
+      archived: { kind: 'completed', at: NOW - 70, seq: 4 },
+    },
+    read: {},
+  }
+  const deck = core.notifyDeck(rows, read, new Map(), undefined, () => 0, key => key, new Set(['archived']))
+  assert.deepEqual(deck.items.map(i => i.id), ['parent'])
+  assert.equal(deck.total, 1)
+
+  // Without the archived set it comes back -- the filter is the workspaces
+  // list's, not an accident of the rows.
+  const noArchive = core.notifyDeck(rows, read, new Map(), undefined, () => 0, key => key)
+  assert.deepEqual(noArchive.items.map(i => i.id).sort(), ['archived', 'parent'])
+})
+
 test('notifyDeck: five cards stay loose, the rest fold into a list', () => {
   // Eight running sessions: five cards plus a list of three, and the total
   // still counts all eight so the fold can say "and 3 more".
