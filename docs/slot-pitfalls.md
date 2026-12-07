@@ -102,6 +102,12 @@ effect、应用 setState 后重渲染，并校验**每次渲染的 hook 数量�
 
 **量 bottom 而不是 height**：全屏/带平台 chrome 时这条 bar 不一定从 y=0 开始。
 
+如果只是要把浮动 UI 对齐到标签行（而不是整条 bar 下方），更精确的目标是
+内层 tablist：`[data-conversation-tabs]` 带稳定属性，实测 `top 50 / height 25`。
+注意同一行里单个标签按钮 `.wSkVaW_tab` 是 `top 40 / height 35`——它靠
+`margin-top: -10px` + `padding-top: 10px` 向上顶进标题行，取它会把起点
+量早 10px。
+
 ## 9. `git checkout <file>` 会清空未提交改动
 
 调试到一半执行它「回滚一小处」，整个文件的当天改动全部退回上次提交。

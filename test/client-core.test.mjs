@@ -1854,10 +1854,14 @@ test('deck geometry constants match the measured DSH header', () => {
   //   title row  top 10, height 30
   //   tabs       top 50, height 25
   //   header     top  0, height 76
-  assert.equal(core.HEADER_FALLBACK_BOTTOM, 76)
-  assert.equal(core.NOTIFY_TOP_GAP, 10)
-  // The deck must start below the bar, never on top of it.
-  assert.ok(core.HEADER_FALLBACK_BOTTOM + core.NOTIFY_TOP_GAP > 76)
+  // The deck aligns to the TAB ROW, not to the bottom of the header: that band
+  // is the only empty space at the header's right, clear of the shell's own
+  // buttons (title row, y 11-39) and of the conversation content below.
+  assert.equal(core.NOTIFY_TOP_FALLBACK, 50)
+  assert.equal(core.NOTIFY_TOP_GAP, 2)
+  // Clear of the title row's controls, above the content area.
+  assert.ok(core.NOTIFY_TOP_FALLBACK > 40)
+  assert.ok(core.NOTIFY_TOP_FALLBACK < 76)
 })
 
 test('notifyDeck: subagent children and archived sessions never notify', () => {
