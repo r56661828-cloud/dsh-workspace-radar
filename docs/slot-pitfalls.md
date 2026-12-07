@@ -87,8 +87,15 @@ effect、应用 setState 后重渲染，并校验**每次渲染的 hook 数量�
 `--dsh-frame-chrome-top` 三个变量在 Web 构建里**都是空字符串**，不能当基准。
 
 页头本身也没有稳定的 data 属性（只有 `class="wSkVaW_header"`，前缀是构建哈希）。
-可以走的路径：页头内部的右下角座位带 `data-conversation-header-corner`，
-从它 `closest('[data-window-drag]')` 拿到的就是那条 bar。
+**插槽锚点本身没有盒子**：`[data-slot="conversation.session.header.utilities"]`
+是 `display: contents`，`getBoundingClientRect()` 恒为 0×0 —— 从插槽读不到高度。
+
+能走的路径有两条，都指向同一个元素（`class` 前缀是哈希，只能靠 `[data-window-drag]`）：
+
+- 从自己的节点往上：`node.closest('[data-window-drag]')`（组件就挂在这条 bar 里）
+- 从页头右下角座位往上：`document.querySelector('[data-conversation-header-corner]').closest('[data-window-drag]')`
+
+实测两条返回同一个元素。
 
 实测（1920×846，非全屏 Web）：`top: 0`、`bottom: 76`、`height: 76`
 （`titleRow` 30 + `tabs` 25 + 上内边距 10 + 下边距）。

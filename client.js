@@ -1214,13 +1214,20 @@ window.__ModuleLoader__.load({
         // there `[data-window-drag]` is the bar itself. Measured rather than
         // hardcoded: the bar grows with platform chrome, fullscreen state and
         // the tab row.
+        //
+        // The deck is mounted INSIDE that header (its slot anchor is
+        // display:contents, so it has no box of its own -- the height has to
+        // come from the bar, and the bar is an ancestor of this node). Walking
+        // up from our own element is therefore the direct route; the corner
+        // seat is only a fallback for a host that renders us elsewhere.
         const rootRef = React.useRef(null)
         React.useEffect(() => {
           if (nothing) return undefined
           const node = rootRef.current
           if (node === null) return undefined
           const corner = document.querySelector('[data-conversation-header-corner]')
-          const header = corner === null ? null : corner.closest('[data-window-drag]')
+          const header = node.closest('[data-window-drag]')
+            || (corner === null ? null : corner.closest('[data-window-drag]'))
           if (header === null) return undefined
           const apply = () => {
             const bottom = header.getBoundingClientRect().bottom
