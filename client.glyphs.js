@@ -386,6 +386,9 @@ window.__ModuleLoader__.load({
     /** Where the flat arm's foreshortened forearm ends. */
     const LX_FLAT = { ang: [0, 90], fk: 0.59 }
 
+    /** Two decimal places, for numbers that go into markup. */
+    const r2 = n => Math.round(n * 100) / 100
+
     /** Screen scale: the reference's 124-unit desk across a 40px card. */
     const LX_SCALE = 0.3
     const LX_FLOOR = 38
@@ -470,6 +473,14 @@ window.__ModuleLoader__.load({
       lean: 42, tilt: 17, nod: 34, headTilt: 40,
       armR: { ikHead: 1 },
       armL: { ik: [-0.8, LX_DESK.hy] },
+    }
+
+    /** The point `back` units from `to`, along the line from `from`. */
+    function lxRim(from, to, back) {
+      const dx = to.x - from.x
+      const dy = to.y - from.y
+      const len = Math.hypot(dx, dy) || 1
+      return { x: to.x - (dx / len) * back, y: to.y - (dy / len) * back }
     }
 
     /** Path data for a polyline through reference points. */
@@ -559,15 +570,35 @@ window.__ModuleLoader__.load({
         }))
       }
       if (tone === 'pending') {
-        // A raised palm: a bar across the wrist and one finger standing up, so
-        // the top of the arm is a hand and not a cut-off line.
-        const hand = sk.armR.hand
+        // The reference marks the raised hand with a question mark beside the
+        // head and nothing on the hand itself: the rounded end of the arm is
+        // the hand. A palm bar there read as a flag on a pole.
+        // A drawn "?" cannot survive 40px: at 6px tall its counter closes up and
+        // it reads as a lightbulb. Type is designed for that size, so the mark
+        // is a glyph, in the reference's amber.
+        extras.push(h('text', {
+          key: 'ask',
+          className: 'sr-lx-ask',
+          x: r2(sk.head.x - 26),
+          y: r2(sk.head.y + 2),
+          'text-anchor': 'middle',
+          'dominant-baseline': 'central',
+          'font-size': 26,
+          'font-weight': 700,
+        }, '?'))
+        // The pen is put down while the hand is up -- same desk, second pose.
+        const lying = lxDir(78)
         extras.push(h('path', {
-          key: 'palm',
-          className: 'sr-lx-palm',
-          d: lxLine([{ x: hand.x - 5.5, y: hand.y - 1 }, { x: hand.x + 5.5, y: hand.y - 1 }])
-            + lxLine([{ x: hand.x, y: hand.y - 1 }, { x: hand.x, y: hand.y - 9 }]),
+          key: 'pen-down',
+          className: 'sr-lx-pen',
+          d: lxLine([
+            { x: 26 - lying.x * 10, y: LX_DESK.top - 2.8 - lying.y * 10 },
+            { x: 26 + lying.x * 10, y: LX_DESK.top - 2.8 + lying.y * 10 },
+          ]),
         }))
+      }
+      if (tone === 'running') {
+        // A hand holding a pen leaves no palm mark: the pen is the mark.
       }
       // A hand resting on a surface leaves its palm behind.
       const flat = sk.armL.hand
@@ -609,7 +640,10 @@ window.__ModuleLoader__.load({
             stroke: 'currentColor',
             d: lxLine([sk.hip, sk.neckTop])
               + lxLine([sk.shL, sk.shR])
-              + lxLine([sk.neckTop, sk.head]),
+              // Stop at the rim. The reference fills the head disc with the
+              // background colour, which is what hides the neck inside it; a
+              // hollow head has to be met, not overdrawn.
+              + lxLine([sk.neckTop, lxRim(sk.neckTop, sk.head, LX_RIG.headR)]),
           }),
           h('circle', {
             key: 'head',

@@ -1436,11 +1436,21 @@ window.__ModuleLoader__.load({
   fill: currentColor;
   fill-opacity: 0.22;
 }
+/* The question mark beside a raised hand: the reference's amber accent. It is
+   type, not a path, so it needs a fill and no stroke. */
+[data-sr-launcher] .sr-lx-ask {
+  fill: var(--dsw-alias-state-warn-primary);
+  stroke: none;
+  font-family: var(--dsw-font-family-base, system-ui, sans-serif);
+}
 /* A palm is a hand, so it keeps the arm's weight; only the pen is thinner. */
 [data-sr-launcher] .sr-lx-palm {
   stroke-width: 6.7;
 }
+/* The pen is the one prop that must not borrow the status tone: next to a
+   green figure a green pen is part of the arm. Ink colour always contrasts. */
 [data-sr-launcher] .sr-lx-pen {
+  stroke: var(--dsw-alias-label-primary);
   stroke-width: 5.7;
 }
 /* Writing: the hand travels along the line of text instead of swinging about
