@@ -2078,6 +2078,83 @@ test('notifyKind: the one intended status projection, stated once', () => {
   assert.equal(core.notifyKind('unknown', false), null)
 })
 
+/** Number pairs out of one path's `d` attribute. */
+function pathPoints(d) {
+  const nums = (String(d).match(/-?\d+(?:\.\d+)?/g) || []).map(Number)
+  const out = []
+  for (let i = 0; i + 1 < nums.length; i += 2) out.push({ x: nums[i], y: nums[i + 1] })
+  return out
+}
+
+test('launcher scene: one desk, three poses, and the rig rules the drawing used', () => {
+  const { LX } = core
+  const tones = ['running', 'pending', 'unread']
+  const figures = Object.fromEntries(tones.map(tone => [tone, core.launcherFigure(tone)]))
+  const part = (tree, key) => findNodes(tree, node => node.props != null && node.props.key === key)[0]
+
+  for (const tone of tones) {
+    const svg = figures[tone]
+    assert.equal(svg.type, 'svg')
+    assert.equal(svg.props['data-sr-figure'], tone)
+    // All three cards are the same room: same desk, same book.
+    assert.equal(svg.props['data-sr-scene'], 'desk')
+    assert.equal(findNodes(svg, n => n.props != null && n.props.className === 'sr-lx-page').length, 1)
+    assert.equal(findNodes(svg, n => n.props != null && n.props.key === 'head').length, 1)
+    assert.equal(findNodes(svg, n => n.props != null && n.props.key === 'frame').length, 1)
+    // The rig's own units, mapped by exactly one transform.
+    const world = part(svg, 'world')
+    assert.equal(world.props.transform,
+      `translate(${LX.cx} ${LX.floor}) scale(${LX.scale})`)
+  }
+
+  // Structurally different drawings, not three colours of one drawing.
+  const shape = svg => findNodes(svg, n => typeof n.props?.d === 'string')
+    .map(n => n.props.d).join('|')
+  assert.equal(new Set(tones.map(tone => shape(figures[tone]))).size, 3)
+  // `done` is the same situation as `unread`, so it is the same drawing.
+  assert.equal(shape(core.launcherFigure('done')), shape(figures.unread))
+  assert.equal(core.launcherFigure('idle'), null)
+
+  // The desk is DERIVED from the seated skeleton, not typed in: that is the
+  // whole reason a hand reaching the desk already has its elbow on it.
+  assert.equal(LX.desk.top, -(LX.seat + 14))
+  assert.ok(LX.seat > 0 && LX.seat < 40)
+})
+
+test('launcher scene: each pose puts the hand where its prop is', () => {
+  const { LX } = core
+  const part = (tree, key) => findNodes(tree, node => node.props != null && node.props.key === key)[0]
+  const pts = key => pathPoints(part(part(tree, 'arms'), key).props.d)
+  const book = LX.book
+  const bookTop = LX.desk.top - 1.2 - book.h
+  let tree = core.launcherFigure('running')
+
+  // 进行中: the writing hand is over the open book and the pen tip reaches it.
+  const hand = pts('arm-r').slice(-1)[0]
+  assert.ok(hand.x > book.x && hand.x < book.x + book.w, 'writing hand is over the book')
+  // The hand rides at PAGE_Y, just above the pages; the pen is what touches them.
+  assert.ok(Math.abs(hand.y - LX.page) < 0.01, 'writing hand is at page height')
+  const pen = pathPoints(part(part(tree, 'moving'), 'pen').props.d)
+  assert.ok(pen[1].y > bookTop && pen[1].y < LX.desk.top, 'pen tip lands on the page')
+
+  // 待确认: the raised hand clears the head, the flat hand rests on the desk.
+  tree = core.launcherFigure('pending')
+  const head = part(tree, 'head').props
+  assert.ok(pts('arm-r').slice(-1)[0].y < head.cy - head.r, 'raised hand is above the head')
+  const flat = pts('arm-l').slice(-1)[0]
+  assert.ok(Math.abs(flat.y - LX.desk.top) < 1, 'flat hand is on the desk surface')
+
+  // 未读 / 已完成: elbow planted on the desk, hand on the cheek.
+  tree = core.launcherFigure('unread')
+  const propArm = pts('arm-r')
+  assert.ok(Math.abs(propArm[1].y - LX.desk.top) < 1, 'propping elbow is on the desk')
+  const cheek = propArm.slice(-1)[0]
+  const gap = Math.hypot(cheek.x - head.cy * 0 - part(tree, 'head').props.cx,
+    cheek.y - part(tree, 'head').props.cy)
+  const restHead = part(tree, 'head').props
+  assert.ok(gap <= restHead.r + 1 && gap >= restHead.r - 1, 'propping hand touches the head rim')
+})
+
 test('deck render: five loose cards plus a fold, and nothing while the radar panel is open', async () => {
   // A render test, not just a model test: the deck is a slot component, and
   // the two bugs it actually shipped with (a conditional hook, and reading

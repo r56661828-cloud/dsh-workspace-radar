@@ -1607,6 +1607,8 @@ window.__ModuleLoader__.load({
         NOTIFY_TOP_GAP,
         NOTIFY_TOP_FALLBACK,
         makeLauncher,
+        launcherFigure,
+        LX: glyphs.LX,
         cardScenes: runner.cardScenes,
         cardArt: runner.cardArt,
         formatRelative: state.formatRelative,

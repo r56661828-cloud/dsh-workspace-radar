@@ -1409,127 +1409,65 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-tertiary);
   font-size: 10px;
 }
-/* The figure stage inside a card. Same 40x40 drawings the old entry used. */
-[data-sr-launcher] .sr-lx-stage .sr-lx-figure {
+/* The whole scene is drawn in the reference rig's own world units inside one
+   one translate+scale(0.3) group, so every stroke width below is 1/0.3 of
+   the pixels it ends up as on the card.
+   Two-tier colour: the figure owns the status tone, the furniture stays
+   neutral. A pale desk tinted green would turn the whole card green. */
+[data-sr-launcher] .sr-lx-prop {
+  stroke: var(--dsw-alias-label-tertiary);
+  stroke-width: 4.5;
+}
+/* Seated legs were drawn at first, dimmed behind the desk; at 40px two extra
+   diagonals under a desk read as a cross-brace, so the desk and the shortened
+   trunk carry "seated" on their own. */
+/* The desk is a pale wash of the status tone plus its own frame. A surface
+   colour plate was tried first and read as a grey slab at 40px; the body behind
+   the desk is dimmed directly instead, which is the same idea
+   without a second background colour to keep in sync. */
+[data-sr-launcher] .sr-lx-tint {
+  fill: currentColor;
+  opacity: 0.07;
+  stroke: none;
+}
+[data-sr-launcher] .sr-lx-page {
+  stroke: var(--dsw-alias-label-tertiary);
+  stroke-width: 4.7;
+  fill: currentColor;
+  fill-opacity: 0.22;
+}
+/* A palm is a hand, so it keeps the arm's weight; only the pen is thinner. */
+[data-sr-launcher] .sr-lx-palm {
+  stroke-width: 6.7;
+}
+[data-sr-launcher] .sr-lx-pen {
+  stroke-width: 5.7;
+}
+/* Writing: the hand travels along the line of text instead of swinging about
+   the shoulder, which would lift the pen tip off the page. */
+[data-sr-launcher] .sr-lx-writing {
   transform-box: fill-box;
-  transform-origin: center bottom;
+  transform-origin: left top;
+  animation: dsh-sr-lx-write 0.95s ease-in-out infinite;
 }
-/* The three figures. Each keeps its loops short and its travel small: 40px is
-   not enough room for a legible long animation, so the gait is implied by a
-   bob plus two swinging limbs rather than by a full stride cycle. */
-[data-sr-launcher] .sr-lx-runner {
+/* The raised hand waves from the shoulder's corner of its own box, so the
+   elbow stays planted while the hand moves. */
+[data-sr-launcher] .sr-lx-raising {
   transform-box: fill-box;
-  transform-origin: center bottom;
-  animation: dsh-sr-lx-bob 0.82s ease-in-out infinite;
+  transform-origin: left bottom;
+  animation: dsh-sr-lx-raise 3.4s ease-in-out infinite;
 }
-[data-sr-launcher] .sr-lx-leg-front {
-  transform-box: fill-box;
-  transform-origin: top center;
-  animation: dsh-sr-lx-stride 0.82s ease-in-out infinite;
+/* The propping arm is deliberately still: that session has already stopped,
+   and a card that keeps moving reads as work still in flight. */
+@keyframes dsh-sr-lx-write {
+  0%, 100% { transform: translateX(0); }
+  35% { transform: translateX(0.9px); }
+  70% { transform: translateX(0.3px); }
 }
-[data-sr-launcher] .sr-lx-leg-back {
-  transform-box: fill-box;
-  transform-origin: top center;
-  animation: dsh-sr-lx-stride-back 0.82s ease-in-out infinite;
-}
-[data-sr-launcher] .sr-lx-arm-front {
-  transform-box: fill-box;
-  transform-origin: top left;
-  animation: dsh-sr-lx-arm 0.82s ease-in-out infinite;
-}
-[data-sr-launcher] .sr-lx-arm-back {
-  transform-box: fill-box;
-  transform-origin: top left;
-  animation: dsh-sr-lx-arm-back 0.82s ease-in-out infinite;
-}
-[data-sr-launcher] .sr-lx-speed {
-  transform-box: fill-box;
-  transform-origin: right center;
-  animation: dsh-sr-lx-speed 0.82s ease-in-out infinite;
-}
-[data-sr-launcher] .sr-lx-blower {
-  transform-box: fill-box;
-  transform-origin: center bottom;
-  animation: dsh-sr-lx-lean 3.4s ease-in-out infinite;
-}
-[data-sr-launcher] .sr-lx-blown {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: dsh-sr-lx-blow 3.4s ease-out infinite;
-}
-[data-sr-launcher] .sr-lx-puff {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: dsh-sr-lx-puff 3.4s ease-out infinite;
-}
-[data-sr-launcher] .sr-lx-puff-b {
-  animation-delay: 0.28s;
-}
-[data-sr-launcher] .sr-lx-bow {
-  transform-box: fill-box;
-  transform-origin: center bottom;
-  animation: dsh-sr-lx-wait 3.8s ease-in-out infinite;
-}
-[data-sr-launcher] .sr-lx-arm-out {
-  transform-box: fill-box;
-  transform-origin: left center;
-  animation: dsh-sr-lx-offer 3.8s ease-in-out infinite;
-}
-@keyframes dsh-sr-lx-bob {
-  0%, 100% { transform: translateY(0) rotate(0deg); }
-  25% { transform: translateY(-1.6px) rotate(-2deg); }
-  50% { transform: translateY(0) rotate(0deg); }
-  75% { transform: translateY(-1.6px) rotate(2deg); }
-}
-@keyframes dsh-sr-lx-stride {
-  0%, 100% { transform: rotate(-16deg); }
-  50% { transform: rotate(18deg); }
-}
-@keyframes dsh-sr-lx-stride-back {
-  0%, 100% { transform: rotate(18deg); }
-  50% { transform: rotate(-16deg); }
-}
-@keyframes dsh-sr-lx-arm {
-  0%, 100% { transform: rotate(12deg); }
-  50% { transform: rotate(-14deg); }
-}
-@keyframes dsh-sr-lx-arm-back {
-  0%, 100% { transform: rotate(-14deg); }
-  50% { transform: rotate(12deg); }
-}
-@keyframes dsh-sr-lx-speed {
-  0%, 100% { opacity: 0.25; transform: scaleX(0.6); }
-  40% { opacity: 0.85; transform: scaleX(1); }
-}
-@keyframes dsh-sr-lx-lean {
-  0%, 100% { transform: rotate(0deg) translateY(0); }
-  30% { transform: rotate(-3deg) translateX(0.6px); }
-  55% { transform: rotate(-1deg) translateX(0.2px); }
-}
-/* The ring is born at the lips, not beside them: it starts at a third of its
-   size exactly on the mouth and grows outward, so the cycle has no seam. */
-@keyframes dsh-sr-lx-blow {
-  0%, 26% { opacity: 0; transform: translateX(-5.4px) scale(0.26); }
-  34% { opacity: 0.85; transform: translateX(-4.4px) scale(0.5); }
-  62% { opacity: 0.5; transform: translateX(1.2px) scale(1); }
-  92%, 100% { opacity: 0; transform: translateX(3.8px) scale(1.3); }
-}
-@keyframes dsh-sr-lx-puff {
-  0%, 28% { opacity: 0; transform: translateX(0) scale(0.4); }
-  40% { opacity: 0.9; transform: translateX(0.6px) scale(1); }
-  72%, 100% { opacity: 0; transform: translateX(4px) scale(0.7); }
-}
-@keyframes dsh-sr-lx-wait {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-0.8px); }
-}
-@keyframes dsh-sr-lx-offer {
+@keyframes dsh-sr-lx-raise {
   0%, 100% { transform: rotate(0deg); }
-  45% { transform: rotate(-5deg); }
-  60% { transform: rotate(1.5deg); }
-}
-[data-sr-launcher] .sr-lx-stage .sr-lx-ground {
-  opacity: 0.3;
+  38% { transform: rotate(-4deg); }
+  58% { transform: rotate(1.5deg); }
 }
 [data-sr-launcher] .sr-lx-foot {
   display: flex;
@@ -1602,21 +1540,9 @@ window.__ModuleLoader__.load({
   }
   /* The figures stop mid-gesture rather than disappearing: the card still has
      to say which state it is in, and the stopped pose is that answer. */
-  [data-sr-launcher] .sr-lx-runner,
-  [data-sr-launcher] .sr-lx-leg-front,
-  [data-sr-launcher] .sr-lx-leg-back,
-  [data-sr-launcher] .sr-lx-arm-front,
-  [data-sr-launcher] .sr-lx-arm-back,
-  [data-sr-launcher] .sr-lx-speed,
-  [data-sr-launcher] .sr-lx-blower,
-  [data-sr-launcher] .sr-lx-blown,
-  [data-sr-launcher] .sr-lx-puff,
-  [data-sr-launcher] .sr-lx-bow,
-  [data-sr-launcher] .sr-lx-arm-out {
+  [data-sr-launcher] .sr-lx-writing,
+  [data-sr-launcher] .sr-lx-raising {
     animation: none;
-  }
-  [data-sr-launcher] .sr-lx-blown {
-    opacity: 0.55;
   }
 }
 `

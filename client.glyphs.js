@@ -340,151 +340,295 @@ window.__ModuleLoader__.load({
       return SessionRadarIcon
     }
 
-    // ---- the floating second entry's figures ----------------------------
-    // Three stick figures, drawn on one 40x40 stage with the ground at y=37.
-    // They are the card scenes' cast at a smaller size and a different job:
-    // the scenes are decorative, these three have to be readable at 40px, so
-    // each one states a single verb -- run, blow, bow -- and nothing else.
-    // Only transform/opacity animate, on `transform-box: fill-box` anchors, so
-    // the movement never touches layout.
-    /** Stroke colour of the stage; the tone comes from the card's CSS variable. */
-    const LX_INK = 'var(--sr-lx-tone)'
+    // ---- the floating entry's desk scene --------------------------------
+    // Copied, not re-derived. The geometry below is the front-view rig from
+    // minmax-m4's stickman motion library, kept in ITS OWN world units and
+    // dropped into the card through one transform. Re-solving the same poses
+    // with hand-picked numbers produced arms that read as a third leg and a
+    // desk whose elbows did not touch it, so the reference is used verbatim:
+    //
+    //   * 0 deg points down, 90 deg points right; limbs are (sin a, cos a).
+    //   * A limb pointing at the camera is a LENGTH, not an angle: it is
+    //     foreshortened (foreLen = fore * fk, torsoLen = torso * cos(lean)).
+    //   * The desk is derived from the seated skeleton (SEAT_H + 14), so a hand
+    //     that reaches the desk already has its elbow on it.
+    //   * Draw order is legs -> trunk/head -> desk -> book -> arms: a hand on a
+    //     page has to paint over the page.
+    const LX_DEG = Math.PI / 180
+    const lxDir = a => ({ x: Math.sin(a * LX_DEG), y: Math.cos(a * LX_DEG) })
+    const lxUp = a => ({ x: Math.sin(a * LX_DEG), y: -Math.cos(a * LX_DEG) })
+    const lxP = (a, b) => ({ x: a.x + b.x, y: a.y + b.y })
+    const lxSc = (a, k) => ({ x: a.x * k, y: a.y * k })
+    const lxClamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
 
-    /** The ground line every figure stands on, drawn once per stage. */
-    function launcherGround() {
-      return h('path', {
-        key: 'ground',
-        className: 'sr-lx-ground',
-        d: 'M4 37H36',
-        stroke: LX_INK,
-        strokeWidth: 1,
-        strokeLinecap: 'round',
-      })
+    /** The skeleton, in reference units (roughly a 100-unit tall figure). */
+    const LX_RIG = {
+      headR: 13, neck: 8, torso: 46, shoulderAt: 0.8,
+      upper: 23, fore: 23, arm: 46, thigh: 26, shin: 26,
+    }
+    const LX_RIGF = { shoulderW: 15, hipW: 8, sitThigh: 0.5 }
+    /** Seated legs: thighs point at the camera and are foreshortened by half. */
+    const LX_SIT = { legR: [14, -2], legL: [-14, 2] }
+    /** Seat height is measured from the skeleton, not chosen. */
+    const LX_SEAT = (function () {
+      const foot = a => lxP(
+        lxP({ x: 0, y: 0 }, lxSc(lxDir(a[0]), LX_RIG.thigh * LX_RIGF.sitThigh)),
+        lxSc(lxDir(a[1]), LX_RIG.shin),
+      )
+      return Math.max(foot(LX_SIT.legR).y, foot(LX_SIT.legL).y)
+    })()
+    /** Desk top = seat + table height. One upper arm below the shoulder. */
+    const LX_DESK_TOP = -(LX_SEAT + 14)
+    const LX_DESK = { top: LX_DESK_TOP, halfW: 62, legX: 54, hy: LX_DESK_TOP - 1.6 }
+    const LX_PAGE_Y = LX_DESK_TOP - 8.5
+    const LX_BOOK = { x: -23, w: 40, spine: -3, h: 5 }
+    const LX_PEN = { angle: 155, tail: 11, tip: 3.4 }
+    /** Where the flat arm's foreshortened forearm ends. */
+    const LX_FLAT = { ang: [0, 90], fk: 0.59 }
+
+    /** Screen scale: the reference's 124-unit desk across a 40px card. */
+    const LX_SCALE = 0.3
+    const LX_FLOOR = 38
+    const LX_CX = 20
+
+    /**
+     * Two-segment IK. Two equal segments give two elbow solutions; the side
+     * decides which ("elbow outward" keeps the forearm pointing inwards).
+     */
+    function lxReach(sh, target, side) {
+      const dx = target.x - sh.x
+      const dy = target.y - sh.y
+      const d = Math.hypot(dx, dy)
+      const reach = LX_RIG.upper + LX_RIG.fore
+      if (d >= reach) {
+        const k = reach / d
+        return { sh, elbow: null, hand: { x: sh.x + dx * k, y: sh.y + dy * k }, stretch: d - reach }
+      }
+      const a = Math.atan2(dy, dx)
+      const A = Math.acos(lxClamp((LX_RIG.upper * LX_RIG.upper + d * d - LX_RIG.fore * LX_RIG.fore)
+        / (2 * LX_RIG.upper * d), -1, 1))
+      const e1 = { x: sh.x + LX_RIG.upper * Math.cos(a + A), y: sh.y + LX_RIG.upper * Math.sin(a + A) }
+      const e2 = { x: sh.x + LX_RIG.upper * Math.cos(a - A), y: sh.y + LX_RIG.upper * Math.sin(a - A) }
+      const elbow = side ? (e1.x * side >= e2.x * side ? e1 : e2) : (e1.y >= e2.y ? e1 : e2)
+      return { sh, elbow, hand: { x: target.x, y: target.y }, stretch: 0 }
+    }
+
+    /** Place trunk, shoulders and head for one front-view pose. */
+    function lxSolve(pose) {
+      const hip = { x: 0, y: -LX_SEAT }
+      const tv = lxUp(pose.tilt)
+      const perp = { x: -tv.y, y: tv.x }
+      const tl = LX_RIG.torso * Math.cos(pose.lean * LX_DEG)
+      const neckTop = lxP(hip, lxSc(tv, tl))
+      const shC = lxP(hip, lxSc(tv, tl * LX_RIG.shoulderAt))
+      const shR = lxP(shC, lxSc(perp, LX_RIGF.shoulderW))
+      const shL = lxP(shC, lxSc(perp, -LX_RIGF.shoulderW))
+      const hv = lxUp(pose.tilt + pose.headTilt)
+      const head = lxP(neckTop, lxSc(hv, (LX_RIG.neck + LX_RIG.headR) * Math.cos(pose.nod * LX_DEG)))
+      const leg = (a, ox) => {
+        const h = { x: ox, y: hip.y }
+        const knee = lxP(h, lxSc(lxDir(a[0]), LX_RIG.thigh * LX_RIGF.sitThigh))
+        return { hip: h, knee, foot: lxP(knee, lxSc(lxDir(a[1]), LX_RIG.shin)) }
+      }
+      const cheek = { x: head.x + LX_RIG.headR * 0.85, y: head.y + LX_RIG.headR * 0.5 }
+      const arm = (sh, spec, side) => {
+        let r
+        if (spec.ang) {
+          const u = lxDir(spec.ang[0])
+          const fk = spec.fk === undefined ? 1 : spec.fk
+          const e = lxP(sh, lxSc(u, LX_RIG.upper))
+          r = { sh, elbow: e, hand: lxP(e, lxSc(lxDir(spec.ang[1]), LX_RIG.fore * fk)) }
+        } else {
+          r = lxReach(sh, spec.ikHead ? cheek : { x: spec.ik[0], y: spec.ik[1] }, side)
+        }
+        return r
+      }
+      return {
+        hip, neckTop, shR, shL, head, cheek,
+        legR: leg(LX_SIT.legR, LX_RIGF.hipW),
+        legL: leg(LX_SIT.legL, -LX_RIGF.hipW),
+        armR: arm(shR, pose.armR, 1),
+        armL: arm(shL, pose.armL, -1),
+      }
+    }
+
+    // The three poses, lifted from the reference's keyframe tables.
+    /** 进行中: 写作业 -- both hands pinned to the book, head down on the page. */
+    const LX_WRITE = {
+      lean: 16, tilt: -2, nod: 50, headTilt: -3,
+      armR: { ik: [0, LX_PAGE_Y] },
+      armL: { ik: [-9, LX_PAGE_Y] },
+    }
+    /** 待确认: 举手 -- one palm flat on the desk, one arm straight up. */
+    const LX_ASK = {
+      lean: 0, tilt: 0, nod: 2, headTilt: -5,
+      armR: { ang: [180, -180], fk: 1 },
+      armL: LX_FLAT,
+    }
+    /** 未读 / 已完成: 托头 -- trunk slopes down, cheek on the hand, elbow on the desk. */
+    const LX_REST = {
+      lean: 42, tilt: 17, nod: 34, headTilt: 40,
+      armR: { ikHead: 1 },
+      armL: { ik: [-0.8, LX_DESK.hy] },
+    }
+
+    /** Path data for a polyline through reference points. */
+    function lxLine(points) {
+      return points
+        .map((p, i) => (i === 0 ? 'M' : 'L') + Math.round(p.x * 100) / 100 + ' '
+          + Math.round(p.y * 100) / 100)
+        .join('')
+    }
+    const lxArmPts = a => (a.elbow === null ? [a.sh, a.hand] : [a.sh, a.elbow, a.hand])
+
+    /** The desk: plate, top edge, two legs and the rail between them. */
+    function launcherDesk() {
+      const y = LX_DESK.top
+      return h('g', { key: 'desk', className: 'sr-lx-desk' },
+        h('rect', {
+          key: 'plate',
+          className: 'sr-lx-tint',
+          x: -LX_DESK.halfW,
+          y,
+          width: LX_DESK.halfW * 2,
+          height: -y,
+        }),
+        h('path', {
+          key: 'frame',
+          className: 'sr-lx-prop',
+          d: lxLine([{ x: -LX_DESK.halfW, y }, { x: LX_DESK.halfW, y }])
+            + lxLine([{ x: -LX_DESK.legX, y }, { x: -LX_DESK.legX, y: 0 }])
+            + lxLine([{ x: LX_DESK.legX, y }, { x: LX_DESK.legX, y: 0 }])
+            + lxLine([{ x: -LX_DESK.legX, y: -13 }, { x: LX_DESK.legX, y: -13 }]),
+        }),
+      )
+    }
+
+    /** The open book: pages, spine, two ruled lines and one already written on. */
+    function launcherBook() {
+      const base = LX_DESK.top - 1.2
+      const top = base - LX_BOOK.h
+      const b = LX_BOOK
+      return h('g', { key: 'book', className: 'sr-lx-book' },
+        h('rect', {
+          key: 'pages',
+          className: 'sr-lx-page',
+          x: b.x,
+          y: top,
+          width: b.w,
+          height: b.h,
+        }),
+        h('path', {
+          key: 'rules',
+          className: 'sr-lx-prop',
+          d: lxLine([{ x: b.spine, y: top }, { x: b.spine, y: base }])
+            + lxLine([{ x: b.x + 3, y: top + 2.3 }, { x: b.spine - 3, y: top + 2.3 }])
+            + lxLine([{ x: b.x + 3, y: top + 4.6 }, { x: b.spine - 3, y: top + 4.6 }])
+            + lxLine([{ x: b.spine + 3, y: top + 2.3 }, { x: b.x + b.w - 4, y: top + 2.3 }]),
+        }),
+      )
     }
 
     /**
-     * 进行中: a runner mid-stride.
+     * One scene for the floating entry's stage.
      *
-     * The gait is carried by two things only -- a body that bobs and a hip
-     * that tips forward -- because a full leg cycle cannot be drawn inside
-     * 40px without turning into a scribble. The single front leg reaches, the
-     * back leg trails, and the shins are drawn as one stroke each: a knee
-     * bend on a figure this size reads as a crutch, not as a stride.
-     */
-    function launcherRunnerFigure() {
-      return h('g', {
-        key: 'runner',
-        className: 'sr-lx-runner',
-        stroke: LX_INK,
-        strokeWidth: 2,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
-        fill: 'none',
-      },
-        h('circle', { key: 'head', cx: 24.4, cy: 10.6, r: 3.1 }),
-        // Torso leaning forward: a runner is not a standing figure in motion.
-        h('path', { key: 'spine', d: 'M23.2 16 20.4 25.4' }),
-        h('path', { key: 'arm-front', className: 'sr-lx-arm-front', d: 'M22.6 18.4 27.4 14.8' }),
-        h('path', { key: 'arm-back', className: 'sr-lx-arm-back', d: 'M22.6 18.4 16.8 21.6' }),
-        h('path', { key: 'leg-front', className: 'sr-lx-leg-front', d: 'M20.4 25.4 27 34.4' }),
-        h('path', { key: 'foot-front', className: 'sr-lx-leg-front', d: 'M27 34.4H28.6' }),
-        h('path', { key: 'leg-back', className: 'sr-lx-leg-back', d: 'M20.4 25.4 13.4 31.2' }),
-        h('path', { key: 'foot-back', className: 'sr-lx-leg-back', d: 'M13.4 31.2 12.4 34.6' }),
-        // Speed lines behind the figure, unevenly spaced: evenly spaced lines
-        // read as a comb rather than as motion.
-        h('path', { key: 'speed-a', className: 'sr-lx-speed', d: 'M8.6 20H13.4', opacity: 0.7 }),
-        h('path', { key: 'speed-b', className: 'sr-lx-speed', d: 'M6.4 25.6H11', opacity: 0.45 }),
-      )
-    }
-
-    /**
-     * 未读: a figure blowing a smoke ring.
-     *
-     * The ring IS the unread count -- it leaves the mouth, swells and thins,
-     * which is what a notification does: it waits a moment and then goes. It
-     * starts life as a dot at the lips rather than appearing at full size
-     * beside the head, so the loop has no seam and reads as one breath.
-     */
-    function launcherBlowerFigure() {
-      return h('g', {
-        key: 'blower',
-        className: 'sr-lx-blower',
-        stroke: LX_INK,
-        strokeWidth: 2,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
-        fill: 'none',
-      },
-        h('circle', { key: 'head', cx: 12.4, cy: 11.4, r: 3.1 }),
-        h('path', { key: 'spine', d: 'M12.4 15V25' }),
-        // The arm reaches out and down, clear of both the mouth and the ring's
-        // path: an arm drawn level with the lips puts a stroke through the ring
-        // the figure is blowing, and the two shapes then read as one blob.
-        h('path', { key: 'arm', d: 'M12.6 18.8 17.4 21.2' }),
-        h('path', { key: 'leg-a', d: 'M12.4 25 9.6 34.4' }),
-        h('path', { key: 'leg-b', d: 'M12.4 25 15.2 34.4' }),
-        // The ring leaves the lips (x 16.4) and travels right, never touching
-        // the head: at 40px an overlapping pair of circles has no reading.
-        h('g', { key: 'ring', className: 'sr-lx-blown', stroke: LX_INK, fill: 'none' },
-          h('circle', { cx: 24.6, cy: 11.4, r: 3 }),
-        ),
-        h('circle', { key: 'puff-a', className: 'sr-lx-puff', cx: 16.6, cy: 11.4, r: 1, fill: LX_INK, stroke: 'none' }),
-        h('circle', { key: 'puff-b', className: 'sr-lx-puff sr-lx-puff-b', cx: 17.6, cy: 9.4, r: 0.7, fill: LX_INK, stroke: 'none' }),
-      )
-    }
-
-    /**
-     * 待确认: a figure bent at the waist, one hand out, waiting to be handed
-     * something. The whole figure sways once per loop -- a figure standing
-     * perfectly still at 40px reads as an icon, not as someone waiting.
-     */
-    function launcherBowFigure() {
-      return h('g', {
-        key: 'bow',
-        className: 'sr-lx-bow',
-        stroke: LX_INK,
-        strokeWidth: 2,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
-        fill: 'none',
-      },
-        h('circle', { key: 'head', cx: 25, cy: 15, r: 3.1 }),
-        h('path', { key: 'spine', d: 'M23.4 17.8 18.4 24.4' }),
-        h('path', { key: 'hip', d: 'M18.4 24.4 17.6 26.6' }),
-        h('path', { key: 'leg-a', d: 'M17.6 26.6 14.4 37' }),
-        h('path', { key: 'leg-b', d: 'M17.6 26.6 21.4 37' }),
-        h('path', { key: 'arm-out', className: 'sr-lx-arm-out', d: 'M21.6 20.4 28.6 21.4' }),
-        h('path', { key: 'arm-down', d: 'M21.6 20.4 19.4 26.2' }),
-        // The thing being waited for: a small open palm, drawn as a bracket.
-        h('path', { key: 'palm', d: 'M28.6 19.6V23.2', opacity: 0.85 }),
-        h('path', { key: 'palm-lip', d: 'M28.6 23.2H30.6', opacity: 0.85 }),
-      )
-    }
-
-    /**
-     * One figure for the floating entry's stage.
-     * @param tone - `running` / `unread` / `pending`.
-     * @returns the figure element, or null for an unknown tone.
+     * `unread` and `done` share a pose on purpose: a card is only raised for a
+     * session that stopped producing work, so both tones mean the same thing to
+     * the reader -- it is finished and it is waiting for them.
+     * @param tone - `running` / `pending` / `unread` / `done`.
+     * @returns the scene element, or null for an unknown tone.
      */
     function launcherFigure(tone) {
-      const figure = tone === 'running'
-        ? launcherRunnerFigure()
-        : (tone === 'unread' ? launcherBlowerFigure() : (tone === 'pending' ? launcherBowFigure() : null))
-      if (figure === null) return null
+      const pose = tone === 'running' ? LX_WRITE : (tone === 'pending' ? LX_ASK : null)
+      const resting = tone === 'unread' || tone === 'done'
+      if (pose === null && !resting) return null
+      const sk = lxSolve(pose === null ? LX_REST : pose)
+      const moving = tone === 'running'
+        ? 'sr-lx-writing'
+        : (tone === 'pending' ? 'sr-lx-raising' : 'sr-lx-propping')
+      const extras = []
+      if (tone === 'running') {
+        const d = lxDir(LX_PEN.angle)
+        extras.push(h('path', {
+          key: 'pen',
+          className: 'sr-lx-pen',
+          d: lxLine([
+            lxP(sk.armR.hand, lxSc(d, LX_PEN.tail)),
+            lxP(sk.armR.hand, lxSc(d, -LX_PEN.tip)),
+          ]),
+        }))
+      }
+      if (tone === 'pending') {
+        // A raised palm: a bar across the wrist and one finger standing up, so
+        // the top of the arm is a hand and not a cut-off line.
+        const hand = sk.armR.hand
+        extras.push(h('path', {
+          key: 'palm',
+          className: 'sr-lx-palm',
+          d: lxLine([{ x: hand.x - 5.5, y: hand.y - 1 }, { x: hand.x + 5.5, y: hand.y - 1 }])
+            + lxLine([{ x: hand.x, y: hand.y - 1 }, { x: hand.x, y: hand.y - 9 }]),
+        }))
+      }
+      // A hand resting on a surface leaves its palm behind.
+      const flat = sk.armL.hand
+      extras.push(h('path', {
+        key: 'palm-flat',
+        className: 'sr-lx-palm',
+        d: lxLine([{ x: flat.x - 5, y: flat.y - 1.2 }, { x: flat.x + 5, y: flat.y - 1.2 }]),
+      }))
       return h('svg', {
         className: 'sr-lx-stage',
         viewBox: '0 0 40 40',
         fill: 'none',
         stroke: 'currentColor',
-        strokeWidth: 2,
+        strokeWidth: 6.7,
         strokeLinecap: 'round',
         strokeLinejoin: 'round',
         'aria-hidden': 'true',
         focusable: 'false',
         'data-sr-figure': tone,
+        'data-sr-scene': 'desk',
       },
-        launcherGround(),
-        figure,
+        h('g', {
+          key: 'world',
+          transform: 'translate(' + LX_CX + ' ' + LX_FLOOR + ') scale(' + LX_SCALE + ')',
+        },
+          // Legs behind the desk, in the reference's far colour.
+          h('path', {
+            key: 'legs',
+            className: 'sr-lx-legs',
+            stroke: 'currentColor',
+            d: lxLine([sk.legL.hip, sk.legL.knee, sk.legL.foot])
+              + lxLine([sk.legR.hip, sk.legR.knee, sk.legR.foot])
+              + lxLine([sk.legL.hip, sk.legR.hip])
+              + lxLine([sk.legL.hip, sk.legL.foot]),
+          }),
+          h('path', {
+            key: 'trunk',
+            className: 'sr-lx-trunk',
+            stroke: 'currentColor',
+            d: lxLine([sk.hip, sk.neckTop])
+              + lxLine([sk.shL, sk.shR])
+              + lxLine([sk.neckTop, sk.head]),
+          }),
+          h('circle', {
+            key: 'head',
+            className: 'sr-lx-head',
+            cx: Math.round(sk.head.x * 100) / 100,
+            cy: Math.round(sk.head.y * 100) / 100,
+            r: LX_RIG.headR,
+            stroke: 'currentColor',
+          }),
+          launcherDesk(),
+          launcherBook(),
+          h('g', { key: 'arms', className: 'sr-lx-arms', stroke: 'currentColor' },
+            h('path', { key: 'arm-l', d: lxLine(lxArmPts(sk.armL)) }),
+            h('g', { key: 'moving', className: moving },
+              h('path', { key: 'arm-r', d: lxLine(lxArmPts(sk.armR)) }),
+              extras,
+            ),
+          ),
+        ),
       )
     }
 
@@ -509,6 +653,18 @@ window.__ModuleLoader__.load({
     }
 
     return {
+      // The rig is exported so tests can assert the derived rules instead of
+      // hard-coding the numbers a second time.
+      LX: {
+        scale: LX_SCALE,
+        floor: LX_FLOOR,
+        cx: LX_CX,
+        desk: LX_DESK,
+        seat: LX_SEAT,
+        page: LX_PAGE_Y,
+        book: LX_BOOK,
+        rig: LX_RIG,
+      },
       useStore,
       EMPTY_STATUS,
       useLiveStatus,
