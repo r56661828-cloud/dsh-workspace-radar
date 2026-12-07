@@ -165,6 +165,27 @@ window.__ModuleLoader__.load({
     const NOTIFY_SLOT_ORDER = 90
 
     /**
+     * Where the conversation header ends, as a constant.
+     *
+     * Only a fallback: the deck measures the bar and writes the real offset.
+     * This is what to use when the bar cannot be found (a host that renders us
+     * outside it), because the alternative -- starting at the top of the
+     * viewport -- covers the shell's own controls.
+     *
+     * Measured on DSH web, 1920x846, not fullscreen:
+     *   title row       top 10, height 30  (bottom 40)
+     *   tabs content    top 50, height 25  (bottom 75)  <- the tablist's box
+     *   tab button      top 40, height 35  (negative margin pulls it up)
+     *   header          top 0,  height 76  (1px separator under the tabs)
+     *
+     * If a DSH upgrade changes the bar, this number is the one to revisit.
+     */
+    const HEADER_FALLBACK_BOTTOM = 76
+
+    /** Gap between the header and the first notification card. */
+    const NOTIFY_TOP_GAP = 10
+
+    /**
      * The notification deck for one instant.
      *
      * This is a pure function of three things and nothing else: what the
@@ -1228,10 +1249,17 @@ window.__ModuleLoader__.load({
           const corner = document.querySelector('[data-conversation-header-corner]')
           const header = node.closest('[data-window-drag]')
             || (corner === null ? null : corner.closest('[data-window-drag]'))
-          if (header === null) return undefined
+          // No bar to measure: fall back to the constant rather than to the
+          // top of the viewport, which would bury the shell's controls.
+          if (header === null) {
+            node.style.setProperty('--sr-nt-top', (HEADER_FALLBACK_BOTTOM + NOTIFY_TOP_GAP) + 'px')
+            return undefined
+          }
           const apply = () => {
             const bottom = header.getBoundingClientRect().bottom
-            if (bottom > 0) node.style.setProperty('--sr-nt-top', Math.round(bottom + 10) + 'px')
+            if (bottom > 0) {
+              node.style.setProperty('--sr-nt-top', Math.round(bottom + NOTIFY_TOP_GAP) + 'px')
+            }
           }
           apply()
           if (typeof ResizeObserver !== 'function') return undefined
@@ -1582,6 +1610,8 @@ window.__ModuleLoader__.load({
         notifyDeck,
         disambiguateTitles,
         NOTIFY_VISIBLE,
+        NOTIFY_TOP_GAP,
+        HEADER_FALLBACK_BOTTOM,
         makeLauncher,
         cardScenes: runner.cardScenes,
         cardArt: runner.cardArt,

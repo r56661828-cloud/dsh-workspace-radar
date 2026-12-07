@@ -1844,6 +1844,22 @@ test('notifyDeck: labels stay unique even when workspace and day also collide', 
   for (const suffix of suffixes) assert.ok(!suffix.includes('ontology-data'), 'redundant folder omitted: ' + suffix)
 })
 
+test('deck geometry constants match the measured DSH header', () => {
+  // These are the numbers the deck falls back to when it cannot measure the
+  // conversation header. They are asserted here so a DSH upgrade that changes
+  // the bar shows up as a failing test rather than as a deck covering the
+  // shell's controls.
+  //
+  // Measured on DSH web, 1920x846, not fullscreen:
+  //   title row  top 10, height 30
+  //   tabs       top 50, height 25
+  //   header     top  0, height 76
+  assert.equal(core.HEADER_FALLBACK_BOTTOM, 76)
+  assert.equal(core.NOTIFY_TOP_GAP, 10)
+  // The deck must start below the bar, never on top of it.
+  assert.ok(core.HEADER_FALLBACK_BOTTOM + core.NOTIFY_TOP_GAP > 76)
+})
+
 test('notifyDeck: subagent children and archived sessions never notify', () => {
   // The failure this rules out: the deck iterated the whole catalog, so every
   // subagent child became its own "unread session" -- 57 cards while the panel
