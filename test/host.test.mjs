@@ -16,6 +16,7 @@ import {
   isLoopbackRequest,
   makeOrderRoute,
   makeReadRoute,
+  makeRouteGuard,
   makeStateRoute,
   ORDER_ROUTE_PATH,
   READ_ROUTE_PATH,
@@ -82,6 +83,27 @@ function fakeReq({ method = 'GET', remoteAddress = '127.0.0.1', headers = {}, bo
 }
 
 /** Minimal ServerResponse capture. */
+/**
+ * A connection service that admits everything, the way a loopback-only host
+ * does: `requestRejection` returns undefined and remote authorities stay off.
+ * Tests that care about refusal pass their own stub instead.
+ * @param options - `{ rejection, allowsRemote }`.
+ * @returns `{ requestRejection, allowsRemoteAuthorities }`.
+ */
+function stubConnection({ rejection = undefined, allowsRemote = false } = {}) {
+  return {
+    allowsRemoteAuthorities: allowsRemote,
+    requestRejection() {
+      return rejection
+    },
+  }
+}
+
+/** The guard a loopback-only host produces, for the route tests. */
+function stubGuard(options) {
+  return makeRouteGuard(stubConnection(options))
+}
+
 function fakeRes() {
   return {
     status: 0,
@@ -415,7 +437,8 @@ test('state route: GET returns the ledger with no-store, non-loopback gets 403',
   const state = new RadarState(file, { now: () => NOW, fs: memoryFs(file), saveDelay: 60_000 })
   state.load()
   state.setOutcome('s1', normalizeOutcome('error', 900, 2))
-  const route = makeStateRoute(state)
+  const admit = stubGuard()
+  const route = makeStateRoute(state, admit)
   assert.equal(route.path, STATE_ROUTE_PATH)
 
   const res = fakeRes()
@@ -446,7 +469,8 @@ test('read route: POST merges marks, and rejects bad bodies, methods and non-loo
   const file = join(dir, 'state.json')
   const state = new RadarState(file, { now: () => NOW, fs: memoryFs(file), saveDelay: 60_000 })
   state.load()
-  const route = makeReadRoute(state)
+  const admit = stubGuard()
+  const route = makeReadRoute(state, admit)
   assert.equal(route.path, READ_ROUTE_PATH)
 
   const ok = fakeRes()
@@ -491,7 +515,8 @@ test('order route: POST stores the group order and rejects bad bodies, methods a
   const file = join(dir, 'state.json')
   const state = new RadarState(file, { now: () => NOW, fs: memoryFs(file), saveDelay: 60_000 })
   state.load()
-  const route = makeOrderRoute(state)
+  const admit = stubGuard()
+  const route = makeOrderRoute(state, admit)
   assert.equal(route.path, ORDER_ROUTE_PATH)
 
   const ok = fakeRes()
@@ -504,7 +529,7 @@ test('order route: POST stores the group order and rejects bad bodies, methods a
   assert.deepEqual(state.getSnapshot().order, ['w2', '__ungrouped__', 'w1'])
 
   // The state route now serves that order.
-  const stateRoute = makeStateRoute(state)
+  const stateRoute = makeStateRoute(state, admit)
   const stateRes = fakeRes()
   await stateRoute.handler(fakeReq(), stateRes)
   assert.deepEqual(JSON.parse(stateRes.body).order, ['w2', '__ungrouped__', 'w1'])
@@ -534,7 +559,7 @@ test('order route: POST stores the group order and rejects bad bodies, methods a
 
 test('apply: registers both routes, folds turn/end events and disposes the ledger', async (t) => {
   assert.equal(name, 'dsh-session-radar')
-  assert.deepEqual(inject, ['webServer'])
+  assert.deepEqual(inject, ['webServer', 'connection'])
 
   const dir = tempDir(t)
   const previous = process.env.DSH_HOME
@@ -560,6 +585,7 @@ test('apply: registers both routes, folds turn/end events and disposes the ledge
     get() {
       return undefined // no sessionController/sessionQuery: backfill skips silently
     },
+    connection: stubConnection(),
     webServer: {
       register(route) {
         routes.push(route)
@@ -662,6 +688,7 @@ test('apply: backfill folds recent logs once, skips excluded rows and caps concu
       if (service === 'sessionQuery') return query
       return undefined
     },
+    connection: stubConnection(),
     webServer: {
       register(route) {
         routes.push(route)
@@ -735,6 +762,7 @@ test('apply: the backfill retries until the session services become available', 
       if (service === 'sessionQuery') return sessionQuery
       return undefined
     },
+    connection: stubConnection(),
     webServer: {
       register() {
         return () => {}
@@ -753,4 +781,88 @@ test('apply: the backfill retries until the session services become available', 
   assert.deepEqual(reads, ['late'])
 
   for (const cleanup of cleanups.reverse()) assert.doesNotThrow(cleanup)
+})
+test('route guard: the host admission layer is consulted first and its status is used', async (t) => {
+  const dir = tempDir(t)
+  const file = join(dir, 'state.json')
+  const state = new RadarState(file, { now: () => NOW, fs: memoryFs(file), saveDelay: 60_000 })
+  state.load()
+
+  // 401 from the host means "no credential"; it must not be flattened to 403.
+  const unauthorized = makeStateRoute(state, stubGuard({ rejection: 401 }))
+  const res401 = fakeRes()
+  await unauthorized.handler(fakeReq({}), res401)
+  assert.equal(res401.status, 401)
+  assert.equal(JSON.parse(res401.body).error, 'unauthorized')
+
+  // 403 from the host means "untrusted origin".
+  const forbidden = makeStateRoute(state, stubGuard({ rejection: 403 }))
+  const res403 = fakeRes()
+  await forbidden.handler(fakeReq({}), res403)
+  assert.equal(res403.status, 403)
+
+  // The write routes run the same guard.
+  const read403 = makeReadRoute(state, stubGuard({ rejection: 403 }))
+  const readRes = fakeRes()
+  await read403.handler(fakeReq({ method: 'POST', body: '{"marks":[]}' }), readRes)
+  assert.equal(readRes.status, 403)
+  state.dispose()
+})
+
+test('route guard: loopback is still required while remote authorities stay off', async (t) => {
+  const dir = tempDir(t)
+  const file = join(dir, 'state.json')
+  const state = new RadarState(file, { now: () => NOW, fs: memoryFs(file), saveDelay: 60_000 })
+  state.load()
+
+  // The host admits, but the socket is not loopback and the deployment has not
+  // opted into remote authorities, so the second layer still refuses.
+  const route = makeStateRoute(state, stubGuard())
+  const lanRes = fakeRes()
+  await route.handler(fakeReq({ remoteAddress: '10.0.0.9' }), lanRes)
+  assert.equal(lanRes.status, 403)
+  assert.equal(JSON.parse(lanRes.body).error, 'forbidden: loopback-only')
+
+  const okRes = fakeRes()
+  await route.handler(fakeReq({}), okRes)
+  assert.equal(okRes.status, 200)
+  state.dispose()
+})
+
+test('route guard: an operator who opted into remote authorities is not fenced out', async (t) => {
+  const dir = tempDir(t)
+  const file = join(dir, 'state.json')
+  const state = new RadarState(file, { now: () => NOW, fs: memoryFs(file), saveDelay: 60_000 })
+  state.load()
+
+  // Regression: a hard loopback rule used to 403 a supported trustedHosts
+  // deployment -- the plugin broke exactly where the host said it was fine.
+  const route = makeStateRoute(state, stubGuard({ allowsRemote: true }))
+  const res = fakeRes()
+  await route.handler(fakeReq({
+    remoteAddress: '10.0.0.9',
+    headers: { host: 'radar.example:3080', origin: 'https://radar.example:3080' },
+  }), res)
+  assert.equal(res.status, 200)
+  state.dispose()
+})
+
+test('route guard: a throwing admission layer refuses instead of allowing', async (t) => {
+  const dir = tempDir(t)
+  const file = join(dir, 'state.json')
+  const state = new RadarState(file, { now: () => NOW, fs: memoryFs(file), saveDelay: 60_000 })
+  state.load()
+
+  const guard = makeRouteGuard({
+    allowsRemoteAuthorities: false,
+    requestRejection() {
+      throw new Error('connection unavailable')
+    },
+  })
+  const route = makeStateRoute(state, guard)
+  const res = fakeRes()
+  await route.handler(fakeReq({}), res)
+  assert.equal(res.status, 403)
+  assert.equal(JSON.parse(res.body).error, 'forbidden: admission unavailable')
+  state.dispose()
 })

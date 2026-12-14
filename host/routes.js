@@ -2,9 +2,10 @@
  * HTTP surface of the radar ledger: one GET for the whole state, one POST for
  * read marks.
  *
- * Both routes are loopback-fenced with the same semantics as the host's shared
- * fence: a loopback socket AND a loopback `Host` header, no forwarding headers,
- * and no cross-site browser markers. A tunnel or a LAN client gets 403.
+ * All three routes are gated twice: the host's admission layer
+ * (`connection.requestRejection`) decides first, then -- while the deployment
+ * is loopback-only -- the socket and `Host` header must also be loopback, with
+ * no forwarding headers and no cross-site browser markers. See `makeRouteGuard`.
  * @module @you-renjun/dsh-session-radar/host/routes
  */
 
@@ -121,11 +122,50 @@ function readEntry(entry) {
   return { id, at }
 }
 
-/** Fence a request, writing the 403 when it fails. */
-function fenced(req, res) {
-  if (isLoopbackRequest(req)) return true
-  writeJson(res, 403, { ok: false, error: 'forbidden: loopback-only' })
-  return false
+/**
+ * Build the gate every route runs first.
+ *
+ * Two layers, in this order:
+ *
+ * 1. The host's own admission layer (`connection.requestRejection`) decides.
+ *    It applies Connection's Host/Origin checks plus browser authentication to
+ *    an arbitrary web route, which is exactly what this plugin needed and what
+ *    the plugin listing's review asked for. When it refuses, its status is used
+ *    verbatim (401 for a missing credential, 403 for an untrusted origin).
+ * 2. While the deployment stays loopback-only, the socket address must also be
+ *    loopback. `requestRejection` only sees headers, so a host header can be
+ *    spoofed; the socket cannot. This layer is SKIPPED once the operator has
+ *    opted into remote authorities (`allowsRemoteAuthorities`), because there
+ *    the host's policy deliberately admits non-loopback clients and a local
+ *    loopback rule would turn a supported deployment into a 403.
+ * @param connection - the host connection service.
+ * @returns `(req, res) => boolean`, false when the response is already written.
+ */
+export function makeRouteGuard(connection) {
+  return function guard(req, res) {
+    let rejection
+    try {
+      rejection = connection.requestRejection({ headers: req.headers })
+    } catch (error) {
+      // A refusal must never be turned into an allowance by a throw.
+      console.warn('[session-radar] connection admission failed', error)
+      writeJson(res, 403, { ok: false, error: 'forbidden: admission unavailable' })
+      return false
+    }
+    if (rejection !== undefined) {
+      writeJson(res, rejection, {
+        ok: false,
+        error: rejection === 401 ? 'unauthorized' : 'forbidden: untrusted origin',
+      })
+      return false
+    }
+    const allowsRemote = connection.allowsRemoteAuthorities === true
+    if (!allowsRemote && !isLoopbackRequest(req)) {
+      writeJson(res, 403, { ok: false, error: 'forbidden: loopback-only' })
+      return false
+    }
+    return true
+  }
 }
 
 /**
@@ -133,12 +173,12 @@ function fenced(req, res) {
  * @param state - `RadarState`.
  * @returns a `WebRoute` (exact path).
  */
-export function makeStateRoute(state) {
+export function makeStateRoute(state, guard) {
   return {
     kind: 'exact',
     path: STATE_ROUTE_PATH,
     handler: async (req, res) => {
-      if (!fenced(req, res)) return
+      if (!guard(req, res)) return
       if (req.method !== 'GET') {
         writeJson(res, 405, { ok: false, error: 'method not allowed' })
         return
@@ -168,12 +208,12 @@ export function makeStateRoute(state) {
  * @param state - `RadarState`.
  * @returns a `WebRoute` (exact path).
  */
-export function makeReadRoute(state) {
+export function makeReadRoute(state, guard) {
   return {
     kind: 'exact',
     path: READ_ROUTE_PATH,
     handler: async (req, res) => {
-      if (!fenced(req, res)) return
+      if (!guard(req, res)) return
       if (req.method !== 'POST') {
         writeJson(res, 405, { ok: false, error: 'method not allowed' })
         return
@@ -219,12 +259,12 @@ export function makeReadRoute(state) {
  * @param state - `RadarState`.
  * @returns a `WebRoute` (exact path).
  */
-export function makeOrderRoute(state) {
+export function makeOrderRoute(state, guard) {
   return {
     kind: 'exact',
     path: ORDER_ROUTE_PATH,
     handler: async (req, res) => {
-      if (!fenced(req, res)) return
+      if (!guard(req, res)) return
       if (req.method !== 'POST') {
         writeJson(res, 405, { ok: false, error: 'method not allowed' })
         return
