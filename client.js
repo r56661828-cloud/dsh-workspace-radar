@@ -241,7 +241,10 @@ window.__ModuleLoader__.load({
           // it is never shown on its own.
           folder: baseName(row.cwd),
           status: kind,
-          subagents: status === 'subagent' ? subagentCount : 0,
+          // The count describes live children, whatever the row's own status:
+          // a parent that is itself running (or asking) is exactly when the
+          // reader needs to see "N 子代理" alongside the badge.
+          subagents: subagentCount,
           at: Number(row.updatedAt) || 0,
         })
       }

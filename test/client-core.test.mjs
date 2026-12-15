@@ -1788,6 +1788,31 @@ test('notifyDeck: one card per session, and the open session never announces its
   assert.equal(core.notifyDeck(undefined, undefined, undefined, undefined, subs).total, 0)
 })
 
+test('notifyDeck: a running or pending parent still carries its subagent count', () => {
+  // Regression: the deck used to report the subagent count only when the
+  // row's own status came out as 'subagent'. But a parent that is itself
+  // still running (or asking) is exactly the case where the reader must be
+  // told children are working too — zeroing the count made the card say
+  // nothing while the panel header said "N 子代理".
+  const read = { loaded: true, baseline: NOW - 1000, outcomes: {}, read: {} }
+  const parent = () => [{ id: 'r', displayTitle: 'Busy parent', updatedAt: NOW - 10 }]
+
+  const running = core.notifyDeck(
+    parent(), read, new Map([['r', { running: true }]]), undefined, () => 1,
+  )
+  assert.deepEqual(running.items.map(i => i.id), ['r'])
+  assert.equal(running.items[0].status, 'running')
+  assert.equal(running.items[0].subagents, 1)
+
+  const pending = core.notifyDeck(
+    parent(), read,
+    new Map([['r', { running: true, pendingInteraction: { kind: 'question' } }]]),
+    undefined, () => 2,
+  )
+  assert.equal(pending.items[0].status, 'pending')
+  assert.equal(pending.items[0].subagents, 2)
+})
+
 test('notifyDeck: colliding titles get a suffix that actually distinguishes', () => {
   // DSH's auto-titles are often "verb + path", so five cards can read exactly
   // the same. A notification whose only job is "which session" is useless when
