@@ -37,7 +37,7 @@ DSH Web 的左侧栏会列出会话，但看不出状态。会话雷达在侧栏
 
 ## 安装
 
-从 Gitee 安装（需要 DSH ≥ 0.2.2-rc.5）：
+从 Gitee 安装（需要 DSH ≥ 0.3.0-rc.2）：
 
 ```sh
 dsh plugin --profile web add git+https://gitee.com/you-renjun/dsh-session-radar.git
@@ -61,9 +61,10 @@ dsh plugin --profile web add git+https://gitee.com/you-renjun/dsh-session-radar.
 
 ## 兼容性
 
-- `engines.dsh >= 0.2.2-rc.5`。
+- `engines.dsh >= 0.3.0-rc.2`。
 - 只在 DSH Web 下有效；headless profile 里没有 `dsh.client` 入口。
-- 插件的三条 HTTP 路由先过 DSH 的准入层（`connection.requestRejection`）：浏览器带鉴权 cookie 才能访问，`curl` 直连会得到 401。
+- 三条 HTTP 路由都声明 `auth: 'required'`，准入交给宿主：`WebServer` 在调用 handler 之前先走 `webserver/authorize`（由 Connection 注册），完成 Host/Origin 信任校验与浏览器凭证校验，拒绝时直接回 401 / 403 / 503。插件自己不实现任何准入，`curl` 直连得不到插件的响应体。
+- handler 只额外校验 peer 的 `principal.kind === 'owner'`（token 认证的 peer 同样是 owner）。
 - `dsh.client.inject` 依赖 7 个官方客户端包（`dsh-client-ui-sidebar`、`dsh-api-session-controller` 等），版本随宿主走，不单独安装。
 
 ## 开发

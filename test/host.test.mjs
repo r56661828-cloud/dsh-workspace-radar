@@ -2,7 +2,7 @@
 //
 // The host modules are plain Node ESM with no plugin-runtime imports, so this
 // test exercises them directly: outcome folding, the on-disk ledger, the
-// loopback fence and the two JSON routes. `apply` is smoke-tested with a fake
+// route auth contract and the JSON routes. `apply` is smoke-tested with a fake
 // cordis context and a temporary DSH_HOME, so nothing touches the real profile.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -13,10 +13,8 @@ import assert from 'node:assert/strict'
 import { foldTurnOutcome, isOutcomeFresh, normalizeOutcome, statusOfOutcome } from '../host/outcome.js'
 import { mergeRead, RadarState, sanitizeState, STATE_VERSION } from '../host/state.js'
 import {
-  isLoopbackRequest,
   makeOrderRoute,
   makeReadRoute,
-  makeRouteGuard,
   makeStateRoute,
   ORDER_ROUTE_PATH,
   READ_ROUTE_PATH,
@@ -82,28 +80,25 @@ function fakeReq({ method = 'GET', remoteAddress = '127.0.0.1', headers = {}, bo
   return req
 }
 
-/** Minimal ServerResponse capture. */
 /**
- * A connection service that admits everything, the way a loopback-only host
- * does: `requestRejection` returns undefined and remote authorities stay off.
- * Tests that care about refusal pass their own stub instead.
- * @param options - `{ rejection, allowsRemote }`.
- * @returns `{ requestRejection, allowsRemoteAuthorities }`.
+ * The peer the host admits a browser user or token credential as. Admission
+ * itself has already run before a handler sees the request; the handler only
+ * checks that the peer is the deployment owner.
+ * @returns an owner peer shaped like the one WebServer passes to the handler.
  */
-function stubConnection({ rejection = undefined, allowsRemote = false } = {}) {
-  return {
-    allowsRemoteAuthorities: allowsRemote,
-    requestRejection() {
-      return rejection
-    },
-  }
+function ownerPeer() {
+  return { principal: { kind: 'owner' } }
 }
 
-/** The guard a loopback-only host produces, for the route tests. */
-function stubGuard(options) {
-  return makeRouteGuard(stubConnection(options))
+/**
+ * A peer admitted through a non-owner authority, such as an API credential.
+ * @returns a peer whose principal is not the owner.
+ */
+function apiPeer() {
+  return { principal: { kind: 'api' } }
 }
 
+/** Minimal ServerResponse capture. */
 function fakeRes() {
   return {
     status: 0,
@@ -412,37 +407,19 @@ test('RadarState: real filesystem round-trip through the temp file rename', (t) 
   state.dispose()
 })
 
-test('isLoopbackRequest: loopback sockets and Host only, no proxy or cross-site traffic', () => {
-  assert.equal(isLoopbackRequest(fakeReq()), true)
-  assert.equal(isLoopbackRequest(fakeReq({ remoteAddress: '127.0.0.5' })), true)
-  assert.equal(isLoopbackRequest(fakeReq({ remoteAddress: '::1' })), true)
-  assert.equal(isLoopbackRequest(fakeReq({ remoteAddress: '::ffff:127.0.0.1' })), true)
-  assert.equal(isLoopbackRequest(fakeReq({ remoteAddress: '10.0.0.1' })), false)
-  assert.equal(isLoopbackRequest(fakeReq({ remoteAddress: '192.168.1.4' })), false)
-  assert.equal(isLoopbackRequest(fakeReq({ socket: false, remoteAddress: '127.0.0.1' })), true)
-
-  assert.equal(isLoopbackRequest(fakeReq({ headers: { 'x-forwarded-for': '203.0.113.9' } })), false)
-  assert.equal(isLoopbackRequest(fakeReq({ headers: { 'cf-connecting-ip': '203.0.113.9' } })), false)
-  assert.equal(isLoopbackRequest(fakeReq({ headers: { host: 'example.com:3080' } })), false)
-  assert.equal(isLoopbackRequest(fakeReq({ headers: { host: 'localhost:3080' } })), true)
-  assert.equal(isLoopbackRequest(fakeReq({ headers: { host: '[::1]:3080' } })), true)
-  assert.equal(isLoopbackRequest(fakeReq({ headers: { 'sec-fetch-site': 'cross-site' } })), false)
-  assert.equal(isLoopbackRequest(fakeReq({ headers: { origin: 'http://evil.example' } })), false)
-  assert.equal(isLoopbackRequest(fakeReq({ headers: { origin: 'http://127.0.0.1:3080' } })), true)
-})
-
-test('state route: GET returns the ledger with no-store, non-loopback gets 403', async (t) => {
+test('state route: GET returns the ledger with no-store, and a non-owner peer gets 403', async (t) => {
   const dir = tempDir(t)
   const file = join(dir, 'state.json')
   const state = new RadarState(file, { now: () => NOW, fs: memoryFs(file), saveDelay: 60_000 })
   state.load()
   state.setOutcome('s1', normalizeOutcome('error', 900, 2))
-  const admit = stubGuard()
-  const route = makeStateRoute(state, admit)
+  const route = makeStateRoute(state)
   assert.equal(route.path, STATE_ROUTE_PATH)
+  assert.equal(route.kind, 'exact')
+  assert.equal(route.auth, 'required')
 
   const res = fakeRes()
-  await route.handler(fakeReq(), res)
+  await route.handler(fakeReq(), res, ownerPeer())
   assert.equal(res.status, 200)
   assert.equal(res.headers['content-type'], 'application/json; charset=utf-8')
   assert.equal(res.headers['cache-control'], 'no-store')
@@ -455,41 +432,43 @@ test('state route: GET returns the ledger with no-store, non-loopback gets 403',
   })
 
   const denied = fakeRes()
-  await route.handler(fakeReq({ remoteAddress: '10.0.0.1' }), denied)
+  await route.handler(fakeReq({ remoteAddress: '10.0.0.1' }), denied, apiPeer())
   assert.equal(denied.status, 403)
+  assert.equal(JSON.parse(denied.body).error, 'forbidden: owner access required')
 
   const wrongMethod = fakeRes()
-  await route.handler(fakeReq({ method: 'POST' }), wrongMethod)
+  await route.handler(fakeReq({ method: 'POST' }), wrongMethod, ownerPeer())
   assert.equal(wrongMethod.status, 405)
   state.dispose()
 })
 
-test('read route: POST merges marks, and rejects bad bodies, methods and non-loopback callers', async (t) => {
+test('read route: POST merges marks, and rejects bad bodies, methods and non-owner callers', async (t) => {
   const dir = tempDir(t)
   const file = join(dir, 'state.json')
   const state = new RadarState(file, { now: () => NOW, fs: memoryFs(file), saveDelay: 60_000 })
   state.load()
-  const admit = stubGuard()
-  const route = makeReadRoute(state, admit)
+  const route = makeReadRoute(state)
   assert.equal(route.path, READ_ROUTE_PATH)
+  assert.equal(route.kind, 'exact')
+  assert.equal(route.auth, 'required')
 
   const ok = fakeRes()
   await route.handler(fakeReq({
     method: 'POST',
     body: JSON.stringify({ entries: [{ id: 's1', at: 1200 }, { id: 's2', at: 1300 }] }),
-  }), ok)
+  }), ok, ownerPeer())
   assert.equal(ok.status, 200)
   assert.deepEqual(JSON.parse(ok.body), { ok: true })
   assert.deepEqual(state.getSnapshot().read, { s1: 1200, s2: 1300 })
 
   const stale = fakeRes()
-  await route.handler(fakeReq({ method: 'POST', body: JSON.stringify({ entries: [{ id: 's1', at: 1100 }] }) }), stale)
+  await route.handler(fakeReq({ method: 'POST', body: JSON.stringify({ entries: [{ id: 's1', at: 1100 }] }) }), stale, ownerPeer())
   assert.equal(stale.status, 200)
   assert.equal(state.getSnapshot().read.s1, 1200)
 
   for (const body of ['not json', '{}', '{"entries":"nope"}', '{"entries":[{"id":"a/../b","at":1}]}', '{"entries":[{"id":"a","at":-1}]}']) {
     const bad = fakeRes()
-    await route.handler(fakeReq({ method: 'POST', body }), bad)
+    await route.handler(fakeReq({ method: 'POST', body }), bad, ownerPeer())
     assert.equal(bad.status, 400, body)
   }
 
@@ -497,46 +476,48 @@ test('read route: POST merges marks, and rejects bad bodies, methods and non-loo
   await route.handler(fakeReq({
     method: 'POST',
     body: JSON.stringify({ entries: [{ id: 'a', at: 1, pad: 'x'.repeat(300_000) }] }),
-  }), tooLarge)
+  }), tooLarge, ownerPeer())
   assert.equal(tooLarge.status, 400)
 
   const wrongMethod = fakeRes()
-  await route.handler(fakeReq({ method: 'GET' }), wrongMethod)
+  await route.handler(fakeReq({ method: 'GET' }), wrongMethod, ownerPeer())
   assert.equal(wrongMethod.status, 405)
 
   const denied = fakeRes()
-  await route.handler(fakeReq({ method: 'POST', remoteAddress: '10.0.0.1', body: '{"entries":[]}' }), denied)
+  await route.handler(fakeReq({ method: 'POST', body: '{"entries":[]}' }), denied, apiPeer())
   assert.equal(denied.status, 403)
+  assert.equal(JSON.parse(denied.body).error, 'forbidden: owner access required')
   state.dispose()
 })
 
-test('order route: POST stores the group order and rejects bad bodies, methods and callers', async (t) => {
+test('order route: POST stores the group order and rejects bad bodies, methods and non-owner callers', async (t) => {
   const dir = tempDir(t)
   const file = join(dir, 'state.json')
   const state = new RadarState(file, { now: () => NOW, fs: memoryFs(file), saveDelay: 60_000 })
   state.load()
-  const admit = stubGuard()
-  const route = makeOrderRoute(state, admit)
+  const route = makeOrderRoute(state)
   assert.equal(route.path, ORDER_ROUTE_PATH)
+  assert.equal(route.kind, 'exact')
+  assert.equal(route.auth, 'required')
 
   const ok = fakeRes()
   await route.handler(fakeReq({
     method: 'POST',
     body: JSON.stringify({ order: ['w2', '__ungrouped__', 'w1'] }),
-  }), ok)
+  }), ok, ownerPeer())
   assert.equal(ok.status, 200)
   assert.deepEqual(JSON.parse(ok.body), { ok: true })
   assert.deepEqual(state.getSnapshot().order, ['w2', '__ungrouped__', 'w1'])
 
   // The state route now serves that order.
-  const stateRoute = makeStateRoute(state, admit)
+  const stateRoute = makeStateRoute(state)
   const stateRes = fakeRes()
-  await stateRoute.handler(fakeReq(), stateRes)
+  await stateRoute.handler(fakeReq(), stateRes, ownerPeer())
   assert.deepEqual(JSON.parse(stateRes.body).order, ['w2', '__ungrouped__', 'w1'])
 
   for (const body of ['not json', '{}', '{"order":"x"}', '{"order":["bad/id"]}', '{"order":[42]}', '{"order":[{"id":"w1"}]}']) {
     const bad = fakeRes()
-    await route.handler(fakeReq({ method: 'POST', body }), bad)
+    await route.handler(fakeReq({ method: 'POST', body }), bad, ownerPeer())
     assert.equal(bad.status, 400, body)
   }
 
@@ -544,22 +525,71 @@ test('order route: POST stores the group order and rejects bad bodies, methods a
   await route.handler(fakeReq({
     method: 'POST',
     body: JSON.stringify({ order: ['w1'], pad: 'x'.repeat(300_000) }),
-  }), tooLarge)
+  }), tooLarge, ownerPeer())
   assert.equal(tooLarge.status, 400)
 
   const wrongMethod = fakeRes()
-  await route.handler(fakeReq({ method: 'GET' }), wrongMethod)
+  await route.handler(fakeReq({ method: 'GET' }), wrongMethod, ownerPeer())
   assert.equal(wrongMethod.status, 405)
 
   const denied = fakeRes()
-  await route.handler(fakeReq({ method: 'POST', remoteAddress: '10.0.0.1', body: '{"order":[]}' }), denied)
+  await route.handler(fakeReq({ method: 'POST', body: '{"order":[]}' }), denied, apiPeer())
   assert.equal(denied.status, 403)
+  assert.equal(JSON.parse(denied.body).error, 'forbidden: owner access required')
+  state.dispose()
+})
+
+test('routes: all three are exact paths that require host auth', () => {
+  const routes = [makeStateRoute({}), makeReadRoute({}), makeOrderRoute({})]
+  assert.deepEqual(routes.map(route => route.kind), ['exact', 'exact', 'exact'])
+  assert.deepEqual(routes.map(route => route.auth), ['required', 'required', 'required'])
+  assert.deepEqual(
+    routes.map(route => route.path).sort(),
+    [ORDER_ROUTE_PATH, READ_ROUTE_PATH, STATE_ROUTE_PATH].sort(),
+  )
+})
+
+test('routes: a missing or non-owner peer gets 403 and never touches the ledger', async (t) => {
+  const dir = tempDir(t)
+  const file = join(dir, 'state.json')
+  const state = new RadarState(file, { now: () => NOW, fs: memoryFs(file), saveDelay: 60_000 })
+  state.load()
+
+  for (const peer of [undefined, null, 42, apiPeer()]) {
+    const stateRes = fakeRes()
+    await makeStateRoute(state).handler(fakeReq(), stateRes, peer)
+    assert.equal(stateRes.status, 403)
+    assert.equal(JSON.parse(stateRes.body).error, 'forbidden: owner access required')
+
+    // A legal body in front of a refusal must not leave a read mark behind.
+    const readRes = fakeRes()
+    await makeReadRoute(state).handler(
+      fakeReq({ method: 'POST', body: '{"entries":[{"id":"a","at":1000}]}' }),
+      readRes,
+      peer,
+    )
+    assert.equal(readRes.status, 403)
+    assert.equal(JSON.parse(readRes.body).error, 'forbidden: owner access required')
+
+    const orderRes = fakeRes()
+    await makeOrderRoute(state).handler(
+      fakeReq({ method: 'POST', body: '{"order":["w1"]}' }),
+      orderRes,
+      peer,
+    )
+    assert.equal(orderRes.status, 403)
+    assert.equal(JSON.parse(orderRes.body).error, 'forbidden: owner access required')
+  }
+
+  // Not one of those refusals left a read mark or an order behind.
+  assert.deepEqual(state.getSnapshot().read, {})
+  assert.deepEqual(state.getSnapshot().order, [])
   state.dispose()
 })
 
 test('apply: registers both routes, folds turn/end events and disposes the ledger', async (t) => {
   assert.equal(name, 'dsh-session-radar')
-  assert.deepEqual(inject, ['webServer', 'connection'])
+  assert.deepEqual(inject, ['webServer'])
 
   const dir = tempDir(t)
   const previous = process.env.DSH_HOME
@@ -585,7 +615,6 @@ test('apply: registers both routes, folds turn/end events and disposes the ledge
     get() {
       return undefined // no sessionController/sessionQuery: backfill skips silently
     },
-    connection: stubConnection(),
     webServer: {
       register(route) {
         routes.push(route)
@@ -599,6 +628,7 @@ test('apply: registers both routes, folds turn/end events and disposes the ledge
     routes.map(route => route.path).sort(),
     [ORDER_ROUTE_PATH, READ_ROUTE_PATH, STATE_ROUTE_PATH].sort(),
   )
+  assert.deepEqual(routes.map(route => route.auth), ['required', 'required', 'required'])
 
   const listener = listeners.find(([event]) => event === 'session/event')
   assert.notEqual(listener, undefined)
@@ -609,12 +639,12 @@ test('apply: registers both routes, folds turn/end events and disposes the ledge
 
   const orderRoute = routes.find(route => route.path === ORDER_ROUTE_PATH)
   const orderRes = fakeRes()
-  await orderRoute.handler(fakeReq({ method: 'POST', body: '{"order":["w1"]}' }), orderRes)
+  await orderRoute.handler(fakeReq({ method: 'POST', body: '{"order":["w1"]}' }), orderRes, ownerPeer())
   assert.equal(orderRes.status, 200)
 
   const stateRoute = routes.find(route => route.path === STATE_ROUTE_PATH)
   const res = fakeRes()
-  await stateRoute.handler(fakeReq(), res)
+  await stateRoute.handler(fakeReq(), res, ownerPeer())
   assert.deepEqual(JSON.parse(res.body).outcomes, { s1: { kind: 'error', at: 900, seq: 2 } })
   assert.deepEqual(JSON.parse(res.body).order, ['w1'])
 
@@ -688,7 +718,6 @@ test('apply: backfill folds recent logs once, skips excluded rows and caps concu
       if (service === 'sessionQuery') return query
       return undefined
     },
-    connection: stubConnection(),
     webServer: {
       register(route) {
         routes.push(route)
@@ -708,7 +737,7 @@ test('apply: backfill folds recent logs once, skips excluded rows and caps concu
 
   const stateRoute = routes.find(route => route.path === STATE_ROUTE_PATH)
   const res = fakeRes()
-  await stateRoute.handler(fakeReq(), res)
+  await stateRoute.handler(fakeReq(), res, ownerPeer())
   const outcomes = JSON.parse(res.body).outcomes
   for (const row of recent) {
     assert.deepEqual(outcomes[row.sessionId], { kind: 'completed', at: now - 500, seq: 1 })
@@ -762,7 +791,6 @@ test('apply: the backfill retries until the session services become available', 
       if (service === 'sessionQuery') return sessionQuery
       return undefined
     },
-    connection: stubConnection(),
     webServer: {
       register() {
         return () => {}
@@ -781,88 +809,4 @@ test('apply: the backfill retries until the session services become available', 
   assert.deepEqual(reads, ['late'])
 
   for (const cleanup of cleanups.reverse()) assert.doesNotThrow(cleanup)
-})
-test('route guard: the host admission layer is consulted first and its status is used', async (t) => {
-  const dir = tempDir(t)
-  const file = join(dir, 'state.json')
-  const state = new RadarState(file, { now: () => NOW, fs: memoryFs(file), saveDelay: 60_000 })
-  state.load()
-
-  // 401 from the host means "no credential"; it must not be flattened to 403.
-  const unauthorized = makeStateRoute(state, stubGuard({ rejection: 401 }))
-  const res401 = fakeRes()
-  await unauthorized.handler(fakeReq({}), res401)
-  assert.equal(res401.status, 401)
-  assert.equal(JSON.parse(res401.body).error, 'unauthorized')
-
-  // 403 from the host means "untrusted origin".
-  const forbidden = makeStateRoute(state, stubGuard({ rejection: 403 }))
-  const res403 = fakeRes()
-  await forbidden.handler(fakeReq({}), res403)
-  assert.equal(res403.status, 403)
-
-  // The write routes run the same guard.
-  const read403 = makeReadRoute(state, stubGuard({ rejection: 403 }))
-  const readRes = fakeRes()
-  await read403.handler(fakeReq({ method: 'POST', body: '{"marks":[]}' }), readRes)
-  assert.equal(readRes.status, 403)
-  state.dispose()
-})
-
-test('route guard: loopback is still required while remote authorities stay off', async (t) => {
-  const dir = tempDir(t)
-  const file = join(dir, 'state.json')
-  const state = new RadarState(file, { now: () => NOW, fs: memoryFs(file), saveDelay: 60_000 })
-  state.load()
-
-  // The host admits, but the socket is not loopback and the deployment has not
-  // opted into remote authorities, so the second layer still refuses.
-  const route = makeStateRoute(state, stubGuard())
-  const lanRes = fakeRes()
-  await route.handler(fakeReq({ remoteAddress: '10.0.0.9' }), lanRes)
-  assert.equal(lanRes.status, 403)
-  assert.equal(JSON.parse(lanRes.body).error, 'forbidden: loopback-only')
-
-  const okRes = fakeRes()
-  await route.handler(fakeReq({}), okRes)
-  assert.equal(okRes.status, 200)
-  state.dispose()
-})
-
-test('route guard: an operator who opted into remote authorities is not fenced out', async (t) => {
-  const dir = tempDir(t)
-  const file = join(dir, 'state.json')
-  const state = new RadarState(file, { now: () => NOW, fs: memoryFs(file), saveDelay: 60_000 })
-  state.load()
-
-  // Regression: a hard loopback rule used to 403 a supported trustedHosts
-  // deployment -- the plugin broke exactly where the host said it was fine.
-  const route = makeStateRoute(state, stubGuard({ allowsRemote: true }))
-  const res = fakeRes()
-  await route.handler(fakeReq({
-    remoteAddress: '10.0.0.9',
-    headers: { host: 'radar.example:3080', origin: 'https://radar.example:3080' },
-  }), res)
-  assert.equal(res.status, 200)
-  state.dispose()
-})
-
-test('route guard: a throwing admission layer refuses instead of allowing', async (t) => {
-  const dir = tempDir(t)
-  const file = join(dir, 'state.json')
-  const state = new RadarState(file, { now: () => NOW, fs: memoryFs(file), saveDelay: 60_000 })
-  state.load()
-
-  const guard = makeRouteGuard({
-    allowsRemoteAuthorities: false,
-    requestRejection() {
-      throw new Error('connection unavailable')
-    },
-  })
-  const route = makeStateRoute(state, guard)
-  const res = fakeRes()
-  await route.handler(fakeReq({}), res)
-  assert.equal(res.status, 403)
-  assert.equal(JSON.parse(res.body).error, 'forbidden: admission unavailable')
-  state.dispose()
 })

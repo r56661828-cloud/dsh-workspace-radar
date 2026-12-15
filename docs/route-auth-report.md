@@ -1,6 +1,6 @@
 # 收录评审意见与处理建议：HTTP 路由准入
 
-> 状态：**代码已处理（2026-12-14）**，见第四节；尚待用新 PR 请求移除披露。第一、二节的评审原话逐字保留，未做改动。
+> 状态：**第四节的做法已在 DSH 0.3.0-rc.1 上作废并重做**，现行实现见第五节；2026-12-15 已在 DSH 0.3.0-rc.2 上复核通过，见第六节；尚待用新 PR 请求移除披露。第一、二节的评审原话逐字保留，未做改动。
 >
 > 来源：收录 PR [#22510](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/22510)，已于 2026-12-12 16:22 UTC 合入。
 > 维护者 fkysly 于 16:30 UTC 留下评论：[原文](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/22510#issuecomment-7655591203)。
@@ -35,6 +35,8 @@
 1. **先接入准入层，再用同一个 PR 请求去掉披露。** 不采用「只发 PR 解释现有栅栏」的做法：维护者的诉求是结构性接入，靠解释换删除每发一版都可能被重新贴上，成本更高；而且现有栅栏本身在 `trustedHosts` 下就有缺陷（见第三节第 1 条）。PR 里同时改上游的 `data/plugins/r56661828-cloud__dsh-workspace-radar.yml` 与英文描述。仓库里有先例，#22483 的标题就是「remove route auth disclosure for morphz-ai/morphize#dsh-plugin」。
 2. **主改法：路径 A。** 这三个路由只给已登录的界面用，加准入校验不影响功能。做法是给 `inject` 加上 `connection`，在三个处理函数开头调用 `requestRejection(req)`；返回拒绝状态时照它给的状态码回 403/401，不再走自写的 `fenced()`。`requestRejection` 的官方语义正是「把 Connection 的 Host/Origin 校验与浏览器鉴权应用到另一条 Web 路由上」，覆盖了现有 `fenced()` 挡住的几种情况：非回环连接、带转发头、跨站。
 3. **路径 B 目前走不了。** 本机安装的 DSH（`@deepseek-ai/dsh` **0.2.2-rc.5**）里 `WebRoute` 接口只有 `kind` / `path` / `handler`，没有 `auth` 字段（实测 `dsh-host-webserver` 的 `index.d.ts`），所以「声明路由 `auth: "required"`」这条路在当前发布版上不存在。
+
+   > 2026-12-14 补：这条结论**已被 0.3.0-rc.1 推翻**。该版本给 `WebRoute` 加上了 `auth`（默认 `'required'`），路径 B 成为官方做法，本插件已据此重写，见第五节。
 
 ## 三、尚未记录的风险
 
@@ -123,3 +125,60 @@
 ### 仍未完成
 
 - 上游 `awesome-dsh-plugin` 的描述披露还在，需要发新 PR 引用本文与上述证据请求移除。
+
+## 五、DSH 0.3.0-rc.1 后重做（2026-12-14）
+
+0.3.0 删掉了 `requestRejection`，同时把「路由级鉴权」补进了 `WebRoute`。第四节的实现因此整体作废。
+
+### 上游变化（实测）
+
+| 项 | 0.2.2-rc.5 | 0.3.0-rc.1 |
+|---|---|---|
+| `connection.requestRejection` | 有 | **已删除**（整个安装目录 0 命中） |
+| `connection.admit(request)` | 有 | 有，返回 `{ peer }` 或 `{ rejection: 401 \| 403 \| 503 }` |
+| `WebRoute.auth` | **不存在** | 存在，缺省即 `'required'` |
+| 准入由谁执行 | 插件在自己的 handler 里调 | `WebServer.authorize()` → `webserver/authorize` waterfall，监听由 Connection 注册 |
+
+### 决定性证据
+
+第四节的 `makeRouteGuard` 在 0.3.0 上**永远不会执行**。用 `curl` 打插件路由，拿到的是 WebServer 自己的纯文本
+`unauthorized` / `forbidden`（`dsh-host-webserver/src/index.ts`：`res.end(admission.status === 401 ? 'unauthorized' : …)`），
+而不是插件写的 JSON `{"ok":false,…}` —— 请求在 handler 之前就被宿主拒绝了。
+
+### 现行实现
+
+- `index.js`：`inject = ['webServer']`。不再注入 `connection`，也不再调用任何准入 API。
+- `host/routes.js`：删除 `makeRouteGuard` 与四个回环判定函数；三条路由显式声明 `auth: 'required'`；
+  handler 只保留宿主留给插件的一条校验 —— `peer.principal.kind === 'owner'`，写法照抄 `dsh-host-open-in-app`。
+  token 认证建立的 peer 同样是 owner，远程访问不受影响。
+- `package.json`：`engines.dsh >= 0.3.0-rc.1`，版本 2.0.0（丢掉 0.2.x 宿主，属 breaking）。
+- `test/host.test.mjs`：删掉全部回环/透传断言，改为断言三条路由都声明 `auth: 'required'`、非 owner peer 得到 403
+  且不触碰账本、owner peer 走原路径。
+
+### 对披露的影响
+
+维护者给的**路径 B**（声明 `auth: "required"` + 限定 `engines.dsh`）现在既是官方做法，也是本插件实际采用的实现。
+第四节「路径 A」里对 `requestRejection` 的依赖、以及 `engines` 上 `>=0.2.3` 的争执（npm 从未发布过 0.2.3）一并消失：
+现在限定的是真实存在的 `0.3.0-rc.1`。
+
+本插件已不含任何自实现准入代码，条目描述里「其 HTTP 路由未做 DSH 权限校验」这句已经不成立。
+
+## 六、DSH 0.3.0-rc.2 复核（2026-12-15）
+
+0.3.0-rc.2 对插件没有新增改动要求，结论逐项如下：
+
+- **升级指南**：安装版 `docs/upgrade-guide/` 中从 rc.1 升到 rc.2 只有 `v0.3.0-rc.1/cua-bundle-retired`
+  （电脑操作从可选组合包改为内置插件配置），与雷达无关。
+- **上游源码差异**：逐包对比 rc.1 与 rc.2，`dsh-host-webserver`、`dsh-client-connection`、`dsh-session`、
+  `dsh-api-session-controller`、`dsh-session-query`、`dsh-client-ui-primitives`、`dsh-client-ui-sidebar`、
+  `dsh-client-ui-layout`、`dsh-client-ui-workspace`、`dsh-client-ui-context-menu`、`dsh-client-locale`、
+  `dsh-api-workspace-controller`、`dsh-client-ui-slots`、`dsh-package-manifest`、`dsh-plugin-manager`、
+  `dsh-host-authentication-token` 的插件相关源码无变化（差异只有版本号、注释和 README 链接变化）。
+  `WebRoute.auth`、`handler(req, res, peer)`、`peer.principal.kind === 'owner'` 契约不变。
+- **硬契约核对**：`OUTCOME_KINDS` 与上游 `TurnEndReasonMap` 仍是同一组 7 个 kind；chunk 导出审计
+  `OK: all 78 chunk references resolve`；单测 76 pass / 0 fail。
+- **线上复核**（本机已重启到 0.3.0-rc.2）：浏览器内 `fetch('/api/dsh-session-radar/state')` 返回 **200**
+  （15909 字节），面板渲染 10 组 / 3 个过滤器 / 1 个 runner，无 `slotError` 与 `undefined`/`NaN`/`Invalid`；
+  `curl` 无 cookie 得 **401** `unauthorized`，带 `Origin: https://evil.example` 得 **403** `forbidden`。
+- **版本声明**：按 dsh-doc《DSH version and `engines.dsh`》以运行版本为下界，`engines.dsh` 改为
+  `>=0.3.0-rc.2`；包版本仍为 `2.0.0`（第五节的破坏性改动尚未发布，同属 2.0.0）。

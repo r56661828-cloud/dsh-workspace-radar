@@ -16,18 +16,20 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import { foldTurnOutcome, isOutcomeFresh, normalizeOutcome } from './host/outcome.js'
-import { makeOrderRoute, makeReadRoute, makeRouteGuard, makeStateRoute } from './host/routes.js'
+import { makeOrderRoute, makeReadRoute, makeStateRoute } from './host/routes.js'
 import { RadarState } from './host/state.js'
 
 export const name = 'dsh-session-radar'
 
 /**
- * The route family needs the web server, and every route runs through the
- * host's admission layer first (`connection.requestRejection`). The optional
- * session services are looked up through `ctx.get`, not injected: a host
- * without them simply has no backfill, and the plugin still serves the ledger.
+ * The route family needs the web server only: every route declares
+ * `auth: 'required'`, so WebServer's route-level admission decides before the
+ * handler runs and the plugin no longer talks to the Connection service itself.
+ * The optional session services are looked up through `ctx.get`, not injected:
+ * a host without them simply has no backfill, and the plugin still serves the
+ * ledger.
  */
-export const inject = ['webServer', 'connection']
+export const inject = ['webServer']
 
 /** Backfill only looks at sessions this recent. */
 const BACKFILL_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
@@ -154,8 +156,7 @@ export function apply(ctx) {
   }
 
   ctx.effect(() => {
-    const guard = makeRouteGuard(ctx.connection)
-    const disposers = [makeStateRoute(state, guard), makeReadRoute(state, guard), makeOrderRoute(state, guard)]
+    const disposers = [makeStateRoute(state), makeReadRoute(state), makeOrderRoute(state)]
       .map(route => ctx.webServer.register(route))
     return () => {
       for (const dispose of disposers.splice(0)) {
